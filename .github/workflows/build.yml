@@ -1,0 +1,70 @@
+name: Build installer
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build solution
+        run: dotnet build ZSWatchDog.sln -c Release -warnaserror
+
+      - name: Build installer packages
+        shell: pwsh
+        run: |
+          ./installer/build.ps1
+          ./installer/build.ps1 -FrameworkDependent
+
+      - name: Test install and uninstall
+        shell: powershell   # Windows PowerShell 5.1, the one Install.cmd uses
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'publish\ZSWatchDog-win-x64'
+          $dir   = Join-Path $env:LOCALAPPDATA 'Programs\ZSWatchDog'
+          $run   = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+          $unk   = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZSWatchDog'
+          $lnk   = Join-Path ([Environment]::GetFolderPath('Programs')) 'ZSWatchDog.lnk'
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$stage\Install.ps1" -Quiet -NoStart
+          if ($LASTEXITCODE -ne 0) { throw "Install.ps1 exited with $LASTEXITCODE" }
+
+          if (-not (Test-Path "$dir\ZSWatchDog.exe")) { throw 'exe not installed' }
+          if (-not (Test-Path "$dir\Uninstall.ps1")) { throw 'uninstaller not installed' }
+          if (-not (Test-Path $lnk)) { throw 'Start Menu shortcut missing' }
+          $runValue = (Get-ItemProperty $run).ZSWatchDog
+          if ($runValue -ne "`"$dir\ZSWatchDog.exe`"") { throw "unexpected Run value: $runValue" }
+          $entry = Get-ItemProperty $unk
+          Write-Host "Installed $($entry.DisplayName) $($entry.DisplayVersion), $($entry.EstimatedSize) KB"
+
+          # Smoke test: the app must start and keep running (tray app, no window).
+          $p = Start-Process "$dir\ZSWatchDog.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "ZSWatchDog exited after start with code $($p.ExitCode)" }
+          if (-not (Test-Path "$env:APPDATA\ZSWatchDog\config.json")) { throw 'config.json was not created' }
+          Get-Content "$env:APPDATA\ZSWatchDog\config.json"
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dir\Uninstall.ps1" -Quiet -RemoveConfig
+          if ($LASTEXITCODE -ne 0) { throw "Uninstall.ps1 exited with $LASTEXITCODE" }
+          Start-Sleep -Seconds 5
+
+          if (Get-Process -Name ZSWatchDog -ErrorAction SilentlyContinue) { throw 'app still running' }
+          if (Test-Path $dir) { throw 'install folder not removed' }
+          if (Test-Path $lnk) { throw 'shortcut not removed' }
+          if (Test-Path $unk) { throw 'uninstall entry not removed' }
+          if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).PSObject.Properties.Name -contains 'ZSWatchDog') { throw 'Run value not removed' }
+          Write-Host 'Install/uninstall test passed.'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZSWatchDog-installer
+          path: publish/*.zip
