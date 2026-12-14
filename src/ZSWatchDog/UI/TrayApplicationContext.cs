@@ -1,0 +1,329 @@
+using System.Diagnostics;
+using ZSWatchDog.Models;
+using ZSWatchDog.Services;
+
+namespace ZSWatchDog.UI;
+
+/// <summary>
+/// Windowless application context: owns the tray icon, its context menu and the periodic check.
+/// </summary>
+internal sealed class TrayApplicationContext : ApplicationContext
+{
+    private const int MaxTooltipLength = 63;   // NOTIFYICONDATA.szTip limit used by older Windows APIs
+    private const int MaxBalloonTextLength = 255;
+    private const string AppName = "ZSWatchDog";
+
+    private readonly ConfigService _configService = new();
+    private readonly StartupService _startupService = new();
+    private readonly ZscalerDetectorService _detector = new();
+
+    private readonly NotifyIcon _notifyIcon;
+    private readonly ContextMenuStrip _menu;
+    private readonly ToolStripMenuItem _statusItem;
+    private readonly ToolStripMenuItem _killItem;
+    private readonly ToolStripMenuItem _startupItem;
+    private readonly System.Windows.Forms.Timer _timer;
+
+    private AppConfig _config;
+    private StatusIcon? _currentIcon;
+    private ZscalerStatus? _currentStatus;
+    private DateTime _lastNotificationUtc = DateTime.MinValue;
+    private bool _checkInProgress;
+    private bool _killInProgress;
+    private bool _disposed;
+    private SettingsForm? _settingsForm;
+
+    public TrayApplicationContext()
+    {
+        _config = _configService.Load();
+
+        _statusItem = new ToolStripMenuItem("Zisťujem stav…") { Enabled = false };
+        _killItem = new ToolStripMenuItem("Ukončiť Zscaler (Kill Switch)", null, (_, _) => ConfirmAndKillZscaler());
+        var settingsItem = new ToolStripMenuItem("Nastavenia a zoznam domén...", null, (_, _) => ShowSettings());
+        _startupItem = new ToolStripMenuItem("Spustiť po štarte Windows", null, (_, _) => ToggleStartup());
+        var exitItem = new ToolStripMenuItem("Ukončiť ZSWatchDog", null, (_, _) => ExitApplication());
+
+        _menu = new ContextMenuStrip();
+        _menu.Items.AddRange(
+        [
+            _statusItem,
+            new ToolStripSeparator(),
+            _killItem,
+            settingsItem,
+            _startupItem,
+            new ToolStripSeparator(),
+            exitItem,
+        ]);
+        _menu.Opening += (_, _) => _startupItem.Checked = _startupService.IsEnabled();
+
+        _notifyIcon = new NotifyIcon
+        {
+            ContextMenuStrip = _menu,
+            Text = AppName,
+        };
+        _notifyIcon.BalloonTipClicked += (_, _) => ConfirmAndKillZscaler();
+        _notifyIcon.DoubleClick += (_, _) => ShowSettings();
+
+        ApplyStatusIcon(ZscalerStatus.Green);
+        _notifyIcon.Visible = true;
+
+        _timer = new System.Windows.Forms.Timer { Interval = IntervalMilliseconds(_config) };
+        _timer.Tick += async (_, _) => await RunCheckAsync();
+        _timer.Start();
+
+        _ = RunCheckAsync();
+    }
+
+    private static int IntervalMilliseconds(AppConfig config) =>
+        Math.Clamp(config.CheckIntervalSeconds, AppConfig.MinCheckIntervalSeconds, AppConfig.MaxCheckIntervalSeconds) * 1000;
+
+    /// <summary>
+    /// Runs detection on a worker thread (process/adapter enumeration and DNS can block)
+    /// and applies the result back on the UI thread.
+    /// </summary>
+    private async Task RunCheckAsync()
+    {
+        if (_checkInProgress || _disposed)
+        {
+            return;
+        }
+
+        _checkInProgress = true;
+        try
+        {
+            AppConfig config = _config;
+            List<string> targets = [.. config.WatchedTargets];
+
+            (ZscalerDetectionResult result, IReadOnlyList<string> hits) = await Task.Run(() =>
+            {
+                ZscalerDetectionResult status = _detector.DetectStatus();
+                IReadOnlyList<string> found = status.Status != ZscalerStatus.Green && targets.Count > 0
+                    ? _detector.FindActiveWatchedTargets(targets)
+                    : [];
+                return (status, found);
+            });
+
+            if (_disposed)
+            {
+                return;
+            }
+
+            UpdateUi(result, hits);
+            MaybeNotify(result, hits, config);
+        }
+        catch (Exception ex)
+        {
+            // A failed check must never take the tray app down; the next tick retries.
+            Debug.WriteLine($"ZSWatchDog: check failed: {ex}");
+        }
+        finally
+        {
+            _checkInProgress = false;
+        }
+    }
+
+    private void UpdateUi(ZscalerDetectionResult result, IReadOnlyList<string> hits)
+    {
+        ApplyStatusIcon(result.Status);
+
+        string statusText = result.Reasons.Count > 0
+            ? $"{result.Description} ({string.Join(", ", result.Reasons)})"
+            : result.Description;
+        _statusItem.Text = statusText;
+
+        string tooltip = $"{AppName}: {result.Description}";
+        if (hits.Count > 0)
+        {
+            tooltip += $" – {string.Join(", ", hits)}";
+        }
+
+        _notifyIcon.Text = Truncate(tooltip, MaxTooltipLength);
+        _killItem.Enabled = result.Status != ZscalerStatus.Green && !_killInProgress;
+    }
+
+    /// <summary>Replaces the tray icon only when the state changes and frees the previous HICON.</summary>
+    private void ApplyStatusIcon(ZscalerStatus status)
+    {
+        if (_currentStatus == status && _currentIcon is not null)
+        {
+            return;
+        }
+
+        StatusIcon newIcon = StatusIcon.Create(status);
+        StatusIcon? oldIcon = _currentIcon;
+
+        _notifyIcon.Icon = newIcon.Icon;
+        _currentIcon = newIcon;
+        _currentStatus = status;
+
+        oldIcon?.Dispose();
+    }
+
+    private void MaybeNotify(ZscalerDetectionResult result, IReadOnlyList<string> hits, AppConfig config)
+    {
+        if (result.Status == ZscalerStatus.Green || !config.ShowNotifications || hits.Count == 0)
+        {
+            return;
+        }
+
+        DateTime now = DateTime.UtcNow;
+        if (now - _lastNotificationUtc < TimeSpan.FromMinutes(config.NotificationCooldownMinutes))
+        {
+            return;
+        }
+
+        _lastNotificationUtc = now;
+
+        string title = result.Status == ZscalerStatus.Red
+            ? "Prevádzka ide cez Zscaler tunel"
+            : "Zscaler je čiastočne aktívny";
+        string text =
+            $"Aktívne spojenie na: {string.Join(", ", hits)}" + Environment.NewLine +
+            "Kliknite sem pre ukončenie Zscaleru.";
+
+        _notifyIcon.ShowBalloonTip(10_000, title, Truncate(text, MaxBalloonTextLength), ToolTipIcon.Warning);
+    }
+
+    private async void ConfirmAndKillZscaler()
+    {
+        // Also guards against a second confirmation dialog (menu + balloon click at the same time).
+        if (_killInProgress)
+        {
+            return;
+        }
+
+        _killInProgress = true;
+        _killItem.Enabled = false;
+        try
+        {
+            DialogResult answer = MessageBox.Show(
+                "Naozaj chcete ukončiť Zscaler?" + Environment.NewLine + Environment.NewLine +
+                "Zastaví sa služba ZSAService a ukončia sa procesy ZSATray, ZSATunnel, ZSAService a ZSAUpdater. " +
+                "Akcia vyžaduje oprávnenia správcu (UAC).",
+                $"{AppName} – Kill Switch",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+
+            if (answer != DialogResult.Yes)
+            {
+                return;
+            }
+
+            KillResult result = await Task.Run(_detector.KillZscaler);
+
+            switch (result)
+            {
+                case KillResult.Cancelled:
+                    _notifyIcon.ShowBalloonTip(5_000, AppName,
+                        "Ukončenie Zscaleru bolo zrušené (UAC výzva bola zamietnutá).", ToolTipIcon.Info);
+                    break;
+                case KillResult.Failed:
+                    MessageBox.Show(
+                        "Zscaler sa nepodarilo ukončiť. Skúste to znova alebo ho ukončite ručne ako správca.",
+                        $"{AppName} – Kill Switch",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"ZSWatchDog: Kill Switch error: {ex}");
+        }
+        finally
+        {
+            _killInProgress = false;
+        }
+
+        await RunCheckAsync();
+    }
+
+    private void ShowSettings()
+    {
+        if (_settingsForm is { IsDisposed: false })
+        {
+            _settingsForm.WindowState = FormWindowState.Normal;
+            _settingsForm.Activate();
+            return;
+        }
+
+        using var form = new SettingsForm(_config, _startupService.IsEnabled());
+        _settingsForm = form;
+        try
+        {
+            if (form.ShowDialog() != DialogResult.OK)
+            {
+                return;
+            }
+
+            AppConfig newConfig = form.ResultConfig;
+            if (!_configService.Save(newConfig))
+            {
+                MessageBox.Show(
+                    $"Nastavenia sa nepodarilo uložiť do súboru:{Environment.NewLine}{_configService.ConfigFilePath}",
+                    AppName,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+
+            _config = newConfig;
+            _timer.Interval = IntervalMilliseconds(newConfig);
+
+            if (form.StartWithWindows != _startupService.IsEnabled())
+            {
+                SetStartup(form.StartWithWindows);
+            }
+        }
+        finally
+        {
+            _settingsForm = null;
+        }
+
+        _ = RunCheckAsync();
+    }
+
+    private void ToggleStartup() => SetStartup(!_startupService.IsEnabled());
+
+    private void SetStartup(bool enabled)
+    {
+        if (!_startupService.SetEnabled(enabled))
+        {
+            MessageBox.Show(
+                "Nepodarilo sa zmeniť automatické spustenie po štarte Windows.",
+                AppName,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+
+        _startupItem.Checked = _startupService.IsEnabled();
+    }
+
+    private void ExitApplication()
+    {
+        _timer.Stop();
+        _notifyIcon.Visible = false;
+        ExitThread();
+    }
+
+    private static string Truncate(string text, int maxLength) =>
+        text.Length <= maxLength ? text : string.Concat(text.AsSpan(0, maxLength - 1), "…");
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_disposed)
+        {
+            _disposed = true;
+            _timer.Stop();
+            _timer.Dispose();
+            _notifyIcon.Visible = false;
+            _notifyIcon.Icon = null;
+            _notifyIcon.Dispose();
+            _menu.Dispose();
+            _currentIcon?.Dispose();
+            _currentIcon = null;
+        }
+
+        base.Dispose(disposing);
+    }
+}

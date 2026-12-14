@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ZSWatchDog</RootNamespace>
+    <AssemblyName>ZSWatchDog</AssemblyName>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Product>ZSWatchDog</Product>
+    <Description>Tray watchdog that shows whether Zscaler is active and which watched targets go through it.</Description>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+</Project>

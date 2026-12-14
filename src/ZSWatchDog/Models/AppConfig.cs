@@ -1,0 +1,50 @@
+namespace ZSWatchDog.Models;
+
+/// <summary>
+/// User configuration persisted to %AppData%\ZSWatchDog\config.json.
+/// </summary>
+public sealed class AppConfig
+{
+    public const int MinCheckIntervalSeconds = 1;
+    public const int MaxCheckIntervalSeconds = 3600;
+    public const int MinCooldownMinutes = 0;
+    public const int MaxCooldownMinutes = 1440;
+
+    /// <summary>How often the Zscaler state is evaluated.</summary>
+    public int CheckIntervalSeconds { get; set; } = 3;
+
+    /// <summary>Show balloon notifications when a watched target is reached through Zscaler.</summary>
+    public bool ShowNotifications { get; set; } = true;
+
+    /// <summary>Minimum delay between two balloon notifications.</summary>
+    public int NotificationCooldownMinutes { get; set; } = 5;
+
+    /// <summary>Domains, subdomains or IPv4/IPv6 addresses to watch for active TCP connections.</summary>
+    public List<string> WatchedTargets { get; set; } =
+    [
+        "github.com",
+        "chatgpt.com",
+        "gemini.google.com",
+        "192.168.1.1",
+    ];
+
+    /// <summary>Clamps values loaded from disk into sane ranges.</summary>
+    public void Normalize()
+    {
+        CheckIntervalSeconds = Math.Clamp(CheckIntervalSeconds, MinCheckIntervalSeconds, MaxCheckIntervalSeconds);
+        NotificationCooldownMinutes = Math.Clamp(NotificationCooldownMinutes, MinCooldownMinutes, MaxCooldownMinutes);
+        WatchedTargets = (WatchedTargets ?? [])
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public AppConfig Clone() => new()
+    {
+        CheckIntervalSeconds = CheckIntervalSeconds,
+        ShowNotifications = ShowNotifications,
+        NotificationCooldownMinutes = NotificationCooldownMinutes,
+        WatchedTargets = [.. WatchedTargets],
+    };
+}
