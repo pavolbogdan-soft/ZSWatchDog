@@ -17,6 +17,9 @@ param(
     # instead of the default self-contained exe that runs anywhere.
     [switch]$FrameworkDependent,
 
+    # Also compile installer/ZSWatchDog.iss into ZSWatchDog-Setup-<version>.exe (needs Inno Setup 6).
+    [switch]$Setup,
+
     # Extra MSBuild arguments, e.g. '-p:EnableWindowsTargeting=true' when building on Linux/macOS.
     [string[]]$MSBuildArgs = @()
 )
@@ -78,3 +81,24 @@ Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -Forc
 
 Write-Host ''
 Write-Host "Package: $zipPath"
+
+if ($Setup) {
+    if ($FrameworkDependent) { throw '-Setup is only supported for the self-contained build.' }
+
+    $iscc = $null
+    $isccCommand = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
+    if ($isccCommand) { $iscc = $isccCommand.Source }
+    if (-not $iscc) {
+        $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    }
+    if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) was not found. Install it from https://jrsoftware.org/isinfo.php' }
+
+    & $iscc "/DAppVersion=$version" "/DSourceDir=$stageDir" "/DOutputDir=$publishDir" (Join-Path $PSScriptRoot 'ZSWatchDog.iss')
+    if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE." }
+
+    Write-Host "Setup:   $(Join-Path $publishDir "ZSWatchDog-Setup-$version.exe")"
+}
