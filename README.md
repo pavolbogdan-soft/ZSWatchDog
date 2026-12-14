@@ -31,6 +31,23 @@ Ak stav nie je zelený a existuje aktívne TCP spojenie na niektorý sledovaný 
 }
 ```
 
+## Inštalácia
+
+ZSWatchDog sa inštaluje pre aktuálneho používateľa ako aplikácia na pozadí (nie Windows Service, ten nevie zobraziť ikonu v tray). Netreba práva správcu.
+
+1. Stiahni ZIP balíček (artefakt `ZSWatchDog-installer` z GitHub Actions alebo vlastný build, viď nižšie) a celý ho rozbaľ.
+2. Spusti `Install.cmd`. Skopíruje `ZSWatchDog.exe` do `%LocalAppData%\Programs\ZSWatchDog`, pridá odkaz do ponuky Štart, zapne spustenie po prihlásení (`HKCU\...\Run`), zaregistruje aplikáciu v *Nastavenia → Aplikácie* a hneď ju spustí.
+   - `Install.cmd -NoAutostart` bez spustenia po prihlásení, `-NoStart` bez okamžitého spustenia, `-Quiet` bez okien.
+   - Opätovné spustenie nainštalovanú verziu aktualizuje.
+3. Odinštalovanie: *Nastavenia → Aplikácie → ZSWatchDog → Odinštalovať* alebo `Uninstall.cmd` (s `-RemoveConfig` zmaže aj `%AppData%\ZSWatchDog`).
+
+Balíček sa vytvára skriptom `installer/build.ps1`:
+
+| Príkaz | Výsledok |
+|---|---|
+| `./installer/build.ps1` | `publish/ZSWatchDog-<verzia>-win-x64.zip`, self-contained exe (~70 MB), beží bez nainštalovaného .NET |
+| `./installer/build.ps1 -FrameworkDependent` | `publish/ZSWatchDog-<verzia>-win-x64-fxdependent.zip`, malé exe (~0,2 MB), potrebuje [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) |
+
 ## Build
 
 Na Windows s .NET 8 SDK:
