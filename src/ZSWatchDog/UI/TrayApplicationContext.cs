@@ -20,6 +20,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _statusItem;
+    private readonly ToolStripMenuItem _targetsSummaryItem;
     private readonly ToolStripMenuItem _killItem;
     private readonly ToolStripMenuItem _startupItem;
     private readonly System.Windows.Forms.Timer _timer;
@@ -32,12 +33,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _killInProgress;
     private bool _disposed;
     private SettingsForm? _settingsForm;
+    private TargetsOverviewForm? _overviewForm;
+    private ZscalerDetectionResult? _lastResult;
+    private TargetsSnapshot _lastSnapshot = TargetsSnapshot.Empty;
 
     public TrayApplicationContext()
     {
         _config = _configService.Load();
 
         _statusItem = new ToolStripMenuItem("Zisťujem stav…") { Enabled = false };
+        _targetsSummaryItem = new ToolStripMenuItem("Ciele: zisťujem…") { Enabled = false };
+        var overviewItem = new ToolStripMenuItem("Prehľad cieľov (cez tunel / mimo)...", null, (_, _) => ShowOverview());
         _killItem = new ToolStripMenuItem("Ukončiť Zscaler (Kill Switch)", null, (_, _) => ConfirmAndKillZscaler());
         var settingsItem = new ToolStripMenuItem("Nastavenia a zoznam domén...", null, (_, _) => ShowSettings());
         _startupItem = new ToolStripMenuItem("Spustiť po štarte Windows", null, (_, _) => ToggleStartup());
@@ -47,6 +53,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu.Items.AddRange(
         [
             _statusItem,
+            _targetsSummaryItem,
+            overviewItem,
             new ToolStripSeparator(),
             _killItem,
             settingsItem,
@@ -94,13 +102,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             AppConfig config = _config;
             List<string> targets = [.. config.WatchedTargets];
 
-            (ZscalerDetectionResult result, IReadOnlyList<string> hits) = await Task.Run(() =>
+            (ZscalerDetectionResult result, TargetsSnapshot snapshot) = await Task.Run(() =>
             {
                 ZscalerDetectionResult status = _detector.DetectStatus();
-                IReadOnlyList<string> found = status.Status != ZscalerStatus.Green && targets.Count > 0
-                    ? _detector.FindActiveWatchedTargets(targets)
-                    : [];
-                return (status, found);
+                TargetsSnapshot analysis = targets.Count > 0
+                    ? _detector.AnalyzeTargets(targets, status.Status)
+                    : TargetsSnapshot.Empty with { TakenAt = DateTime.Now };
+                return (status, analysis);
             });
 
             if (_disposed)
@@ -108,7 +116,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 return;
             }
 
-            UpdateUi(result, hits);
+            // Warn only about connected targets that are not known to bypass Zscaler.
+            IReadOnlyList<string> hits = result.Status != ZscalerStatus.Green ? snapshot.ActiveNotOutside() : [];
+
+            _lastResult = result;
+            _lastSnapshot = snapshot;
+            UpdateUi(result, snapshot, hits);
             MaybeNotify(result, hits, config);
         }
         catch (Exception ex)
@@ -122,7 +135,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void UpdateUi(ZscalerDetectionResult result, IReadOnlyList<string> hits)
+    private void UpdateUi(ZscalerDetectionResult result, TargetsSnapshot snapshot, IReadOnlyList<string> hits)
     {
         ApplyStatusIcon(result.Status);
 
@@ -130,6 +143,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ? $"{result.Description} ({string.Join(", ", result.Reasons)})"
             : result.Description;
         _statusItem.Text = statusText;
+        _targetsSummaryItem.Text = FormatSummary(snapshot);
 
         string tooltip = $"{AppName}: {result.Description}";
         if (hits.Count > 0)
@@ -139,6 +153,52 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _notifyIcon.Text = Truncate(tooltip, MaxTooltipLength);
         _killItem.Enabled = result.Status != ZscalerStatus.Green && !_killInProgress;
+
+        if (_overviewForm is { IsDisposed: false })
+        {
+            _overviewForm.UpdateSnapshot(result, snapshot);
+        }
+    }
+
+    /// <summary>One-line summary of the target classification, used in the tray menu and the overview.</summary>
+    internal static string FormatSummary(TargetsSnapshot snapshot)
+    {
+        if (snapshot.Targets.Count == 0)
+        {
+            return "Ciele: žiadne sledované ciele";
+        }
+
+        int active = snapshot.Targets.Count(t => t.ConnectionCount > 0);
+        return $"Ciele: cez tunel {snapshot.Count(TargetRoute.ThroughTunnel)} | " +
+               $"mimo {snapshot.Count(TargetRoute.OutsideTunnel)} | " +
+               $"neurčené {snapshot.Count(TargetRoute.Undetermined)} " +
+               $"(aktívne spojenie: {active})";
+    }
+
+    private void ShowOverview()
+    {
+        if (_overviewForm is { IsDisposed: false })
+        {
+            _overviewForm.WindowState = FormWindowState.Normal;
+            _overviewForm.Activate();
+            return;
+        }
+
+        var form = new TargetsOverviewForm(() => _ = RunCheckAsync());
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_overviewForm, form))
+            {
+                _overviewForm = null;
+            }
+
+            form.Dispose();
+        };
+        form.UpdateSnapshot(_lastResult, _lastSnapshot);
+        _overviewForm = form;
+        form.Show();
+        form.Activate();
+        _ = RunCheckAsync();
     }
 
     /// <summary>Replaces the tray icon only when the state changes and frees the previous HICON.</summary>
@@ -302,6 +362,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void ExitApplication()
     {
         _timer.Stop();
+        _overviewForm?.Close();
         _notifyIcon.Visible = false;
         ExitThread();
     }
@@ -320,6 +381,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _notifyIcon.Icon = null;
             _notifyIcon.Dispose();
             _menu.Dispose();
+            _overviewForm?.Dispose();
+            _overviewForm = null;
             _currentIcon?.Dispose();
             _currentIcon = null;
         }

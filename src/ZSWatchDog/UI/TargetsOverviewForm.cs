@@ -1,0 +1,136 @@
+using ZSWatchDog.Models;
+
+namespace ZSWatchDog.UI;
+
+/// <summary>
+/// Read-only overview of the watched targets, grouped into Through tunnel / Outside tunnel / Undetermined.
+/// Refreshed by the tray context after every check.
+/// </summary>
+internal sealed class TargetsOverviewForm : Form
+{
+    private readonly Label _headerLabel;
+    private readonly ListView _listView;
+    private readonly ListViewGroup _throughGroup = new("through", "Cez Zscaler tunel");
+    private readonly ListViewGroup _outsideGroup = new("outside", "Mimo tunela");
+    private readonly ListViewGroup _undeterminedGroup = new("undetermined", "Neurčené");
+
+    public TargetsOverviewForm(Action refreshRequested)
+    {
+        ArgumentNullException.ThrowIfNull(refreshRequested);
+
+        Text = "ZSWatchDog – prehľad cieľov";
+        FormBorderStyle = FormBorderStyle.Sizable;
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimizeBox = true;
+        MaximizeBox = true;
+        ShowInTaskbar = true;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        ClientSize = new Size(820, 420);
+        MinimumSize = new Size(560, 300);
+        Padding = new Padding(10);
+
+        _headerLabel = new Label
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Padding = new Padding(0, 0, 0, 8),
+            Text = "Zisťujem stav…",
+        };
+
+        _listView = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = true,
+            HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            MultiSelect = true,
+            ShowGroups = true,
+            ShowItemToolTips = true,
+        };
+        _listView.Columns.Add("Cieľ", 170);
+        _listView.Columns.Add("Spojenia", 70, HorizontalAlignment.Right);
+        _listView.Columns.Add("Adaptér", 150);
+        _listView.Columns.Add("IP adresy", 220);
+        _listView.Columns.Add("Poznámka", 300);
+        _listView.Groups.AddRange([_throughGroup, _outsideGroup, _undeterminedGroup]);
+
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            FlowDirection = FlowDirection.RightToLeft,
+            AutoSize = true,
+            Padding = new Padding(0, 8, 0, 0),
+        };
+        var closeButton = new Button { Text = "Zavrieť", AutoSize = true, DialogResult = DialogResult.Cancel };
+        closeButton.Click += (_, _) => Close();
+        var refreshButton = new Button { Text = "Obnoviť", AutoSize = true };
+        refreshButton.Click += (_, _) => refreshRequested();
+        buttons.Controls.AddRange([closeButton, refreshButton]);
+
+        CancelButton = closeButton;
+
+        Controls.Add(_listView);
+        Controls.Add(buttons);
+        Controls.Add(_headerLabel);
+    }
+
+    /// <summary>Replaces the content with a new snapshot. Must be called on the UI thread.</summary>
+    public void UpdateSnapshot(ZscalerDetectionResult? status, TargetsSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        string zscaler = status?.Description ?? "Zisťujem stav…";
+        string adapter = snapshot.ZscalerAdapter is { } name
+            ? $"virtuálny adaptér Zscaler: {name}"
+            : "virtuálny adaptér Zscaler: nenájdený";
+        string time = snapshot.TakenAt == DateTime.MinValue ? "–" : snapshot.TakenAt.ToString("HH:mm:ss");
+        _headerLabel.Text =
+            $"{zscaler}; {adapter}" + Environment.NewLine +
+            $"{TrayApplicationContext.FormatSummary(snapshot)}   (aktualizované {time}, len pasívne čítanie spojení a smerovania)";
+
+        HashSet<string> selected = _listView.SelectedItems.Cast<ListViewItem>().Select(i => i.Text).ToHashSet();
+
+        _listView.BeginUpdate();
+        try
+        {
+            _listView.Items.Clear();
+            foreach (TargetObservation target in snapshot.Targets
+                         .OrderByDescending(t => t.ConnectionCount > 0)
+                         .ThenBy(t => t.Target, StringComparer.OrdinalIgnoreCase))
+            {
+                var item = new ListViewItem(target.Target, GroupFor(target.Route))
+                {
+                    ToolTipText = target.Note,
+                    Selected = selected.Contains(target.Target),
+                };
+                item.SubItems.Add(target.ConnectionCount.ToString());
+                item.SubItems.Add(string.Join(", ", target.Adapters));
+                item.SubItems.Add(string.Join(", ", target.Addresses));
+                item.SubItems.Add(target.Note);
+                if (target.ConnectionCount == 0)
+                {
+                    item.ForeColor = SystemColors.GrayText;
+                }
+
+                _listView.Items.Add(item);
+            }
+
+            _throughGroup.Header = $"Cez Zscaler tunel ({snapshot.Count(TargetRoute.ThroughTunnel)})";
+            _outsideGroup.Header = $"Mimo tunela ({snapshot.Count(TargetRoute.OutsideTunnel)})";
+            _undeterminedGroup.Header = $"Neurčené ({snapshot.Count(TargetRoute.Undetermined)})";
+        }
+        finally
+        {
+            _listView.EndUpdate();
+        }
+    }
+
+    private ListViewGroup GroupFor(TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => _throughGroup,
+        TargetRoute.OutsideTunnel => _outsideGroup,
+        _ => _undeterminedGroup,
+    };
+}

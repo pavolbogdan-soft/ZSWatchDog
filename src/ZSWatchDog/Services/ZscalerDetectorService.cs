@@ -11,7 +11,7 @@ using ZSWatchDog.Models;
 namespace ZSWatchDog.Services;
 
 /// <summary>
-/// Detects whether Zscaler is active, which watched targets currently have open TCP connections,
+/// Detects whether Zscaler is active, whether watched targets go through its tunnel,
 /// and can forcibly stop Zscaler (Kill Switch).
 /// </summary>
 public sealed class ZscalerDetectorService
@@ -68,36 +68,117 @@ public sealed class ZscalerDetectorService
     }
 
     /// <summary>
-    /// Returns the watched targets (as written in the configuration) that currently have
-    /// an established TCP connection from this machine.
+    /// Passively classifies every watched target as going through the Zscaler tunnel, outside it,
+    /// or undetermined. Only reads the TCP connection table, adapter list and routing table;
+    /// nothing is blocked or sent (apart from the cached DNS lookups of the target names).
     /// </summary>
-    public IReadOnlyList<string> FindActiveWatchedTargets(IEnumerable<string> watchedTargets)
+    /// <param name="watchedTargets">Targets as written in the configuration.</param>
+    /// <param name="status">Zscaler state from <see cref="DetectStatus"/>.</param>
+    public TargetsSnapshot AnalyzeTargets(IEnumerable<string> watchedTargets, ZscalerStatus status)
     {
         ArgumentNullException.ThrowIfNull(watchedTargets);
 
-        HashSet<IPAddress> remoteAddresses = GetEstablishedRemoteAddresses();
-        if (remoteAddresses.Count == 0)
-        {
-            return [];
-        }
+        NetworkView network = NetworkView.Capture();
+        List<(IPAddress Local, IPAddress Remote)> connections = GetEstablishedConnections();
+        bool hasTunnelAdapter = network.ZscalerAdapter is not null;
 
-        var hits = new List<string>();
+        var observations = new List<TargetObservation>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string rawTarget in watchedTargets)
         {
             string host = NormalizeTarget(rawTarget);
-            if (host.Length == 0)
+            if (host.Length == 0 || !seen.Add(host))
             {
                 continue;
             }
 
-            IPAddress[] targetAddresses = ResolveTarget(host);
-            if (targetAddresses.Any(a => remoteAddresses.Contains(Canonicalize(a))))
-            {
-                hits.Add(host);
-            }
+            observations.Add(AnalyzeTarget(host, status, hasTunnelAdapter, network, connections));
         }
 
-        return hits;
+        return new TargetsSnapshot(DateTime.Now, network.ZscalerAdapter, observations);
+    }
+
+    private TargetObservation AnalyzeTarget(
+        string host,
+        ZscalerStatus status,
+        bool hasTunnelAdapter,
+        NetworkView network,
+        List<(IPAddress Local, IPAddress Remote)> connections)
+    {
+        HashSet<IPAddress> targetAddresses = ResolveTarget(host).Select(Canonicalize).ToHashSet();
+        if (targetAddresses.Count == 0)
+        {
+            return new TargetObservation(host, TargetRoute.Undetermined, 0, [], [], "DNS preklad zlyhal");
+        }
+
+        var matching = connections.Where(c => targetAddresses.Contains(c.Remote)).ToList();
+
+        List<NicInfo?> paths;
+        List<string> addresses;
+        string basis;
+        if (matching.Count > 0)
+        {
+            paths = matching.Select(c => network.FindByLocalAddress(c.Local)).ToList();
+            addresses = matching.Select(c => c.Remote.ToString()).Distinct().ToList();
+            basis = "podľa aktívnych spojení";
+        }
+        else
+        {
+            // No live connection: ask the routing table which adapter the traffic would use.
+            NicInfo? routed = targetAddresses
+                .Select(IpHelperNative.GetBestInterfaceIndex)
+                .Where(i => i is not null)
+                .Select(i => network.FindByIndex(i!.Value))
+                .FirstOrDefault(n => n is not null);
+            paths = [routed];
+            addresses = targetAddresses.Select(a => a.ToString()).Order(StringComparer.Ordinal).ToList();
+            basis = "podľa smerovacej tabuľky (bez spojenia)";
+        }
+
+        List<string> adapters = paths
+            .Select(p => p?.Name ?? "neznámy")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        int known = paths.Count(p => p is not null);
+        int throughTunnel = paths.Count(p => p is { IsZscaler: true });
+
+        (TargetRoute route, string note) = ClassifyRoute(status, hasTunnelAdapter, paths.Count, known, throughTunnel);
+        note = note.Length == 0 ? basis : $"{note}; {basis}";
+
+        return new TargetObservation(host, route, matching.Count, adapters, addresses, note);
+    }
+
+    /// <summary>
+    /// Decides the route from the adapters seen for a target. Without a Zscaler virtual adapter
+    /// (filter driver or PAC proxy mode) the adapter says nothing about Zscaler, so an active
+    /// Zscaler then yields <see cref="TargetRoute.Undetermined"/> instead of a false "outside".
+    /// </summary>
+    internal static (TargetRoute Route, string Note) ClassifyRoute(
+        ZscalerStatus status, bool hasTunnelAdapter, int total, int known, int throughTunnel)
+    {
+        if (!hasTunnelAdapter)
+        {
+            return status == ZscalerStatus.Green
+                ? (TargetRoute.OutsideTunnel, "Zscaler nebeží")
+                : (TargetRoute.Undetermined, "Zscaler beží bez virtuálneho adaptéra (filter driver / PAC proxy), trasu nemožno určiť");
+        }
+
+        if (known == 0)
+        {
+            return (TargetRoute.Undetermined, "adaptér sa nepodarilo určiť");
+        }
+
+        if (throughTunnel == total)
+        {
+            return (TargetRoute.ThroughTunnel, string.Empty);
+        }
+
+        if (throughTunnel == 0 && known == total)
+        {
+            return (TargetRoute.OutsideTunnel, string.Empty);
+        }
+
+        return (TargetRoute.Undetermined, $"cez tunel {throughTunnel} z {total} spojení");
     }
 
     /// <summary>
@@ -222,16 +303,16 @@ public sealed class ZscalerDetectorService
         return addresses;
     }
 
-    private static HashSet<IPAddress> GetEstablishedRemoteAddresses()
+    private static List<(IPAddress Local, IPAddress Remote)> GetEstablishedConnections()
     {
-        var result = new HashSet<IPAddress>();
+        var result = new List<(IPAddress Local, IPAddress Remote)>();
         try
         {
             foreach (TcpConnectionInformation connection in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections())
             {
                 if (connection.State == TcpState.Established)
                 {
-                    result.Add(Canonicalize(connection.RemoteEndPoint.Address));
+                    result.Add((Canonicalize(connection.LocalEndPoint.Address), Canonicalize(connection.RemoteEndPoint.Address)));
                 }
             }
         }
@@ -280,26 +361,93 @@ public sealed class ZscalerDetectorService
         return running;
     }
 
-    private static string? FindActiveZscalerAdapter()
+    private static string? FindActiveZscalerAdapter() => NetworkView.Capture().ZscalerAdapter;
+
+    private static bool IsZscalerAdapter(NetworkInterface nic) =>
+        nic.Name.Contains("Zscaler", StringComparison.OrdinalIgnoreCase)
+        || nic.Description.Contains("Zscaler", StringComparison.OrdinalIgnoreCase);
+
+    private sealed record NicInfo(string Name, bool IsZscaler);
+
+    /// <summary>Snapshot of the adapters that are up: interface index and local IPs to adapter.</summary>
+    private sealed class NetworkView
     {
-        try
+        private readonly Dictionary<uint, NicInfo> _byIndex = [];
+        private readonly Dictionary<IPAddress, NicInfo> _byLocalAddress = [];
+
+        public string? ZscalerAdapter { get; private set; }
+
+        public NicInfo? FindByIndex(uint index) => _byIndex.GetValueOrDefault(index);
+
+        public NicInfo? FindByLocalAddress(IPAddress address) => _byLocalAddress.GetValueOrDefault(address);
+
+        public static NetworkView Capture()
         {
-            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+            var view = new NetworkView();
+            try
             {
-                if (nic.OperationalStatus == OperationalStatus.Up
-                    && (nic.Name.Contains("Zscaler", StringComparison.OrdinalIgnoreCase)
-                        || nic.Description.Contains("Zscaler", StringComparison.OrdinalIgnoreCase)))
+                foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
                 {
-                    return nic.Name;
+                    if (nic.OperationalStatus != OperationalStatus.Up)
+                    {
+                        continue;
+                    }
+
+                    var info = new NicInfo(nic.Name, IsZscalerAdapter(nic));
+                    if (info.IsZscaler)
+                    {
+                        view.ZscalerAdapter ??= nic.Name;
+                    }
+
+                    IPInterfaceProperties properties = nic.GetIPProperties();
+                    foreach (uint index in GetInterfaceIndexes(properties))
+                    {
+                        view._byIndex.TryAdd(index, info);
+                    }
+
+                    foreach (UnicastIPAddressInformation unicast in properties.UnicastAddresses)
+                    {
+                        view._byLocalAddress.TryAdd(Canonicalize(unicast.Address), info);
+                    }
                 }
             }
-        }
-        catch (NetworkInformationException ex)
-        {
-            Debug.WriteLine($"ZSWatchDog: failed to enumerate network adapters: {ex}");
+            catch (NetworkInformationException ex)
+            {
+                Debug.WriteLine($"ZSWatchDog: failed to enumerate network adapters: {ex}");
+            }
+
+            return view;
         }
 
-        return null;
+        private static List<uint> GetInterfaceIndexes(IPInterfaceProperties properties)
+        {
+            var indexes = new List<uint>(2);
+            try
+            {
+                if (properties.GetIPv4Properties() is { } v4)
+                {
+                    indexes.Add((uint)v4.Index);
+                }
+            }
+            catch (NetworkInformationException)
+            {
+                // IPv4 is not enabled on this adapter.
+            }
+
+            try
+            {
+                if (properties.GetIPv6Properties() is { } v6)
+                {
+                    indexes.Add((uint)v6.Index);
+                }
+            }
+            catch (NetworkInformationException)
+            {
+                // IPv6 is not enabled on this adapter.
+            }
+
+            return indexes;
+        }
     }
 
     private static List<string> GetProxyIndicators()

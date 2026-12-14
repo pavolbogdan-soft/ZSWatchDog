@@ -10,9 +10,23 @@
 
 Ak stav nie je zelený a existuje aktívne TCP spojenie na niektorý sledovaný cieľ (doména, subdoména alebo IPv4/IPv6), aplikácia zobrazí upozornenie (s pauzou podľa nastavenia). Kliknutím na upozornenie alebo cez menu ikony je možné Zscaler ukončiť (Kill Switch, vyžaduje UAC).
 
+## Cez tunel / mimo tunela
+
+Aplikácia pri každej kontrole pasívne (len čítaním tabuľky TCP spojení, zoznamu adaptérov a smerovacej tabuľky, nič neblokuje ani neposiela) zaradí každý sledovaný cieľ do jednej skupiny:
+
+| Skupina | Kedy |
+|---|---|
+| **Cez Zscaler tunel** | aktívne spojenia na cieľ idú cez virtuálny adaptér Zscaler (bez spojenia: smerovacia tabuľka vedie cez tento adaptér) |
+| **Mimo tunela** | spojenia idú cez iný adaptér, alebo Zscaler vôbec nebeží |
+| **Neurčené** | Zscaler beží bez virtuálneho adaptéra (filter driver / PAC proxy), takže adaptér nič nehovorí; zlyhal DNS preklad; alebo časť spojení ide cez tunel a časť mimo |
+
+Upozornenie sa zobrazuje len pre ciele s aktívnym spojením, ktoré nie sú v skupine *Mimo tunela*. Okno **Prehľad cieľov** ukazuje pre každý cieľ počet spojení, adaptér, IP adresy a dôvod zaradenia; v menu je súhrnný riadok.
+
 ## Kontextové menu
 
 - aktuálny stav (len na čítanie)
+- súhrn cieľov: cez tunel / mimo / neurčené (len na čítanie)
+- **Prehľad cieľov (cez tunel / mimo)...**
 - **Ukončiť Zscaler (Kill Switch)**
 - **Nastavenia a zoznam domén...**
 - **Spustiť po štarte Windows** (`HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`)
@@ -75,7 +89,7 @@ Na Linuxe/macOS (len kompilácia, aplikáciu tam nie je možné spustiť) treba 
 ```
 src/ZSWatchDog/
 ├── Program.cs                  # single-instance Mutex, spustenie TrayApplicationContext
-├── Models/                     # AppConfig, ZscalerStatus, ZscalerDetectionResult, KillResult
-├── Services/                   # ConfigService, ZscalerDetectorService, StartupService
-└── UI/                         # TrayApplicationContext, SettingsForm, StatusIcon, NativeMethods
+├── Models/                     # AppConfig, ZscalerStatus, ZscalerDetectionResult, KillResult, TargetRoute, TargetObservation
+├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative
+└── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, StatusIcon, NativeMethods
 ```
