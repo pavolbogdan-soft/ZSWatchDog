@@ -15,3 +15,4 @@
 - Repozitár používa SHA-256 git objekty: SourceLink je vypnutý v `Directory.Build.props` a CI robí checkout ručne (nie `actions/checkout`).
 - Mimo Windows sa builduje s `-p:EnableWindowsTargeting=true`.
 - Inštalačný balíček: `./installer/build.ps1` (viď README).
+- Každý PR musí zvýšiť `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj` oproti `main` (štandardne minor). Po merge CI vytvorí GitHub Release a ponechá len posledné dva.

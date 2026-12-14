@@ -35,7 +35,7 @@ Ak stav nie je zelený a existuje aktívne TCP spojenie na niektorý sledovaný 
 
 ZSWatchDog sa inštaluje pre aktuálneho používateľa ako aplikácia na pozadí (nie Windows Service, ten nevie zobraziť ikonu v tray). Netreba práva správcu.
 
-1. Stiahni ZIP balíček (artefakt `ZSWatchDog-installer` z GitHub Actions alebo vlastný build, viď nižšie) a celý ho rozbaľ.
+1. Stiahni ZIP balíček z [Releases](https://github.com/pavolbogdan-soft/ZSWatchDog/releases) (alebo vlastný build, viď nižšie) a celý ho rozbaľ.
 2. Spusti `Install.cmd`. Skopíruje `ZSWatchDog.exe` do `%LocalAppData%\Programs\ZSWatchDog`, pridá odkaz do ponuky Štart, zapne spustenie po prihlásení (`HKCU\...\Run`), zaregistruje aplikáciu v *Nastavenia → Aplikácie* a hneď ju spustí.
    - `Install.cmd -NoAutostart` bez spustenia po prihlásení, `-NoStart` bez okamžitého spustenia, `-Quiet` bez okien.
    - Opätovné spustenie nainštalovanú verziu aktualizuje.
@@ -47,6 +47,12 @@ Balíček sa vytvára skriptom `installer/build.ps1`:
 |---|---|
 | `./installer/build.ps1` | `publish/ZSWatchDog-<verzia>-win-x64.zip`, self-contained exe (~70 MB), beží bez nainštalovaného .NET |
 | `./installer/build.ps1 -FrameworkDependent` | `publish/ZSWatchDog-<verzia>-win-x64-fxdependent.zip`, malé exe (~0,2 MB), potrebuje [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) |
+
+## Verzie a releasy
+
+- Verzia je v `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj`.
+- Každý PR musí verziu zvýšiť oproti `main` (štandardne minor: 1.1.0 → 1.2.0). Kontroluje to CI job `version` (`installer/check-version.ps1`).
+- Po merge do `main` CI zbuildí a otestuje inštalátor a vytvorí GitHub Release `vX.Y.Z` s oboma ZIPmi. Ponechajú sa len posledné dva releasy (aktuálny + predchádzajúci), staršie sa aj s tagom zmažú.
 
 ## Build
 

@@ -6,9 +6,31 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  # Every PR must raise <Version> in ZSWatchDog.csproj above the version on the base branch.
+  version:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR and base (SHA-256 repository)
+        shell: pwsh
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.ref }}" "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Check version is higher than base
+        shell: pwsh
+        run: ./installer/check-version.ps1 -BaseRef "origin/${{ github.base_ref }}"
+
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       # actions/checkout cannot fetch SHA-256 repositories, so check out manually.
       - name: Checkout (SHA-256 repository)
@@ -19,6 +41,13 @@ jobs:
           git fetch --depth=1 origin "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
           git log -1 --oneline
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$csproj = Get-Content src/ZSWatchDog/ZSWatchDog.csproj -Raw
+          "version=$($csproj.SelectSingleNode('//Version').InnerText.Trim())" >> $env:GITHUB_OUTPUT
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -76,3 +105,45 @@ jobs:
         with:
           name: ZSWatchDog-installer
           path: publish/*.zip
+
+  # After a merge to main: publish the installer as GitHub Release vX.Y.Z and keep only the
+  # newest two releases (current + previous).
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ZSWatchDog-installer
+          path: dist
+
+      - name: Create release
+        run: |
+          tag="v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists, nothing to publish."
+            exit 0
+          fi
+          gh release create "$tag" dist/*.zip \
+            --target "${{ github.sha }}" \
+            --title "ZSWatchDog ${VERSION}" \
+            --notes "Installer for ZSWatchDog ${VERSION}. Extract the ZIP and run Install.cmd.
+
+          - \`ZSWatchDog-${VERSION}-win-x64.zip\` – self-contained, runs without .NET installed
+          - \`ZSWatchDog-${VERSION}-win-x64-fxdependent.zip\` – small, needs the .NET 8 Desktop Runtime"
+
+      - name: Keep only the latest two releases
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[2:] | .[].tagName' |
+          while read -r old; do
+            echo "Deleting old release $old"
+            gh release delete "$old" --yes --cleanup-tag
+          done
