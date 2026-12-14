@@ -56,11 +56,59 @@ jobs:
       - name: Build solution
         run: dotnet build ZSWatchDog.sln -c Release -warnaserror
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $known = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path $known)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+          }
+
       - name: Build installer packages
         shell: pwsh
         run: |
-          ./installer/build.ps1
+          ./installer/build.ps1 -Setup
           ./installer/build.ps1 -FrameworkDependent
+
+      - name: Test setup.exe install and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ steps.version.outputs.version }}'
+          $setup = Resolve-Path "publish\ZSWatchDog-Setup-$version.exe"
+          $dir   = Join-Path $env:LOCALAPPDATA 'Programs\ZSWatchDog'
+          $run   = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+          $lnk   = Join-Path ([Environment]::GetFolderPath('Programs')) 'ZSWatchDog.lnk'
+
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=autostart','/LOG=setup.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "setup exited with $($p.ExitCode)" }
+
+          if (-not (Test-Path "$dir\ZSWatchDog.exe")) { throw 'exe not installed' }
+          if (-not (Test-Path "$dir\unins000.exe")) { throw 'uninstaller not installed' }
+          if (-not (Test-Path $lnk)) { throw 'Start Menu shortcut missing' }
+          $runValue = (Get-ItemProperty $run).ZSWatchDog
+          if ($runValue -ne "`"$dir\ZSWatchDog.exe`"") { throw "unexpected Run value: $runValue" }
+          $entry = Get-ChildItem 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Get-ItemProperty | Where-Object { $_.PSObject.Properties.Name -contains 'DisplayName' -and $_.DisplayName -eq 'ZSWatchDog' }
+          if (-not $entry) { throw 'Installed apps entry missing' }
+          Write-Host "Installed $($entry.DisplayName) $($entry.DisplayVersion)"
+
+          $app = Start-Process "$dir\ZSWatchDog.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($app.HasExited) { throw "ZSWatchDog exited after start with code $($app.ExitCode)" }
+
+          # The uninstaller re-launches itself from %TEMP% and returns at once, so poll for the result.
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\ZSWatchDog.exe"); $i++) { Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 2
+
+          if (Get-Process -Name ZSWatchDog -ErrorAction SilentlyContinue) { throw 'app still running' }
+          if (Test-Path "$dir\ZSWatchDog.exe") { throw 'exe not removed' }
+          if (Test-Path $lnk) { throw 'shortcut not removed' }
+          if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).PSObject.Properties.Name -contains 'ZSWatchDog') { throw 'Run value not removed' }
+          Remove-Item "$env:APPDATA\ZSWatchDog" -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host 'Setup install/uninstall test passed.'
 
       - name: Test install and uninstall
         shell: powershell   # Windows PowerShell 5.1, the one Install.cmd uses
@@ -104,7 +152,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ZSWatchDog-installer
-          path: publish/*.zip
+          path: |
+            publish/*.zip
+            publish/*.exe
 
   # After a merge to main: publish the installer as GitHub Release vX.Y.Z and keep only the
   # newest two releases (current + previous).
@@ -131,12 +181,13 @@ jobs:
             echo "Release $tag already exists, nothing to publish."
             exit 0
           fi
-          gh release create "$tag" dist/*.zip \
+          gh release create "$tag" dist/*.exe dist/*.zip \
             --target "${{ github.sha }}" \
             --title "ZSWatchDog ${VERSION}" \
-            --notes "Installer for ZSWatchDog ${VERSION}. Extract the ZIP and run Install.cmd.
+            --notes "Installer for ZSWatchDog ${VERSION}.
 
-          - \`ZSWatchDog-${VERSION}-win-x64.zip\` – self-contained, runs without .NET installed
+          - \`ZSWatchDog-Setup-${VERSION}.exe\` – classic installer (recommended), no admin rights needed
+          - \`ZSWatchDog-${VERSION}-win-x64.zip\` – self-contained, extract and run Install.cmd, runs without .NET installed
           - \`ZSWatchDog-${VERSION}-win-x64-fxdependent.zip\` – small, needs the .NET 8 Desktop Runtime"
 
       - name: Keep only the latest two releases
