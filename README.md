@@ -22,6 +22,16 @@ Aplikácia pri každej kontrole pasívne (len čítaním tabuľky TCP spojení, 
 
 Upozornenie na aktívne spojenie sa zobrazuje len pre ciele s aktívnym spojením, ktoré nie sú v skupine *Mimo tunela*, a pri každom cieli uvádza jeho skupinu (napr. `github.com (cez tunel)`). Okno **Prehľad cieľov** ukazuje pre každý cieľ počet spojení, adaptér, IP adresy, poslednú zmenu trasy a dôvod zaradenia; v menu je súhrnný riadok.
 
+### Stav cieľov v nastaveniach
+
+Okno **Nastavenia a zoznam domén** zobrazuje pod zoznamom domén tabuľku s aktuálnym stavom každého sledovaného cieľa, v poradí ako sú zapísané:
+
+- **cez tunel** (červená), **mimo tunela** (zelená), **neurčené** (oranžová) = posledný potvrdený stav (rovnaké pravidlo ako pri upozornení na zmenu trasy, 2 kontroly); ak posledná kontrola videla inú trasu, ktorá ešte nie je potvrdená, je to uvedené ako *(overuje sa: …)*,
+- **neznámy** (sivá) = cieľ ešte nebol skontrolovaný (hneď po štarte) alebo bol práve dopísaný a skontroluje sa až po *Uložiť*,
+- ďalej počet aktívnych spojení a čas poslednej zmeny trasy; tooltip riadku ukazuje dôvod zaradenia.
+
+Tabuľka sa obnovuje po každej kontrole, aj keď je okno otvorené, a pri písaní do zoznamu domén hneď ukazuje pridané alebo odobraté ciele.
+
 ### Upozornenie na zmenu trasy
 
 Keď sledovaný cieľ prejde do inej skupiny (napr. *mimo tunela → cez tunel* po zapnutí Zscaleru alebo *cez tunel → neurčené*), aplikácia zobrazí jedno súhrnné upozornenie so zoznamom zmenených cieľov:

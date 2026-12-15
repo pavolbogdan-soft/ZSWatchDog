@@ -25,6 +25,22 @@ internal sealed class TargetRouteTracker
     /// <summary>Targets whose baseline was set by the last <see cref="Update"/> (first seen since start or re-added).</summary>
     public IReadOnlyList<TargetObservation> LastBaselines => _lastBaselines;
 
+    /// <summary>
+    /// Returns the confirmed route of a target (and a route waiting for confirmation, if any),
+    /// or <c>null</c> when the target has not been checked since start or since it was added.
+    /// </summary>
+    /// <param name="target">Normalized host name or IP address.</param>
+    public TargetRouteState? GetState(string target)
+    {
+        if (string.IsNullOrEmpty(target) || !_confirmed.TryGetValue(target, out TargetRoute confirmed))
+        {
+            return null;
+        }
+
+        TargetRoute? pending = _pending.TryGetValue(target, out var waiting) ? waiting.Route : null;
+        return new TargetRouteState(target, confirmed, pending);
+    }
+
     /// <summary>Feeds a new snapshot and returns the route changes it confirmed.</summary>
     public IReadOnlyList<TargetRouteChange> Update(TargetsSnapshot snapshot)
     {
