@@ -6,6 +6,7 @@ namespace ZSWatchDog.UI;
 
 /// <summary>
 /// Read-only list of the detection history (newest first) with a filter by target and by event kind.
+/// The last column shows why the target got its route (entries from before v1.7.0 have none).
 /// Updates itself when <see cref="DetectionHistoryService.Changed"/> fires.
 /// </summary>
 internal sealed class DetectionHistoryForm : Form
@@ -45,7 +46,7 @@ internal sealed class DetectionHistoryForm : Form
         ShowInTaskbar = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
-        ClientSize = new Size(900, 480);
+        ClientSize = new Size(1180, 520);
         MinimumSize = new Size(560, 300);
         Padding = new Padding(10);
 
@@ -92,6 +93,8 @@ internal sealed class DetectionHistoryForm : Form
         _listView.Columns.Add("Trasa", 200);
         _listView.Columns.Add("Spojenia", 70, HorizontalAlignment.Right);
         _listView.Columns.Add("Zscaler", 130);
+        _listView.Columns.Add("Dôvod", 400);
+        _listView.ShowItemToolTips = true;
 
         var bottom = new TableLayoutPanel
         {
@@ -246,6 +249,8 @@ internal sealed class DetectionHistoryForm : Form
         item.SubItems.Add(entry.RouteText);
         item.SubItems.Add(entry.Kind == DetectionHistoryKind.ZscalerStatusChange ? "" : entry.ConnectionCount.ToString());
         item.SubItems.Add(entry.ZscalerText);
+        item.SubItems.Add(entry.Note ?? "–");
+        item.ToolTipText = entry.Note ?? string.Empty;
 
         // Highlight what went through the tunnel, the case the app warns about.
         if (entry.Route == TargetRoute.ThroughTunnel ||

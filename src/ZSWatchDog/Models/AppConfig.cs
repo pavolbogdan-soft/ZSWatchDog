@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ZSWatchDog.Models;
 
 /// <summary>
@@ -33,14 +35,54 @@ public sealed class AppConfig
     /// </summary>
     public int HistoryRetentionDays { get; set; } = 30;
 
-    /// <summary>Domains, subdomains or IPv4/IPv6 addresses to watch for active TCP connections.</summary>
-    public List<string> WatchedTargets { get; set; } =
+    /// <summary>
+    /// Targets built into the application. They are not stored in config.json; whether they are watched is
+    /// controlled by <see cref="IncludeDefaultTargets"/>, so a new version can extend the list for everybody.
+    /// </summary>
+    public static IReadOnlyList<string> DefaultTargets { get; } =
     [
         "github.com",
         "chatgpt.com",
         "gemini.google.com",
+        "claude.ai",
+        "api.anthropic.com",
+        "youtube.com",
+        "facebook.com",
+        "instagram.com",
+        "web.whatsapp.com",
+        "messenger.com",
+        "viber.com",
+        "slack.com",
+        "app.slack.com",
+        "chat.google.com",
+        "messages.google.com",
         "192.168.1.1",
     ];
+
+    /// <summary>
+    /// Also watch <see cref="DefaultTargets"/>. <c>null</c> only in config files written before version 1.7.0,
+    /// which are migrated by <see cref="Normalize"/>.
+    /// </summary>
+    public bool? IncludeDefaultTargets { get; set; }
+
+    /// <summary>
+    /// User-defined domains, subdomains or IPv4/IPv6 addresses to watch for active TCP connections,
+    /// in addition to <see cref="DefaultTargets"/> when <see cref="IncludeDefaultTargets"/> is on.
+    /// </summary>
+    public List<string> WatchedTargets { get; set; } = [];
+
+    /// <summary>The targets actually watched: defaults (if included) followed by the user's own, without duplicates.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> EffectiveTargets => CombineTargets(IncludeDefaultTargets != false, WatchedTargets);
+
+    /// <summary>Defaults (if <paramref name="includeDefaults"/>) followed by <paramref name="userTargets"/>, without duplicates.</summary>
+    public static List<string> CombineTargets(bool includeDefaults, IEnumerable<string> userTargets) =>
+        (includeDefaults ? DefaultTargets : [])
+        .Concat(userTargets)
+        .Where(t => !string.IsNullOrWhiteSpace(t))
+        .Select(t => t.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
 
     /// <summary>Clamps values loaded from disk into sane ranges.</summary>
     public void Normalize()
@@ -53,6 +95,14 @@ public sealed class AppConfig
             .Select(t => t.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        // Before 1.7.0 the defaults were copied into WatchedTargets. Keep only the user's own entries there
+        // and turn the built-in list on, so the watched set stays the same and gains new defaults.
+        if (IncludeDefaultTargets is null)
+        {
+            IncludeDefaultTargets = true;
+            WatchedTargets.RemoveAll(t => DefaultTargets.Contains(t, StringComparer.OrdinalIgnoreCase));
+        }
     }
 
     public AppConfig Clone() => new()
@@ -62,6 +112,7 @@ public sealed class AppConfig
         NotifyRouteChanges = NotifyRouteChanges,
         NotificationCooldownMinutes = NotificationCooldownMinutes,
         HistoryRetentionDays = HistoryRetentionDays,
+        IncludeDefaultTargets = IncludeDefaultTargets,
         WatchedTargets = [.. WatchedTargets],
     };
 }

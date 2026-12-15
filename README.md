@@ -18,7 +18,19 @@ Aplikácia pri každej kontrole pasívne (len čítaním tabuľky TCP spojení, 
 |---|---|
 | **Cez Zscaler tunel** | aktívne spojenia na cieľ idú cez virtuálny adaptér Zscaler (bez spojenia: smerovacia tabuľka vedie cez tento adaptér) |
 | **Mimo tunela** | spojenia idú cez iný adaptér, alebo Zscaler vôbec nebeží |
-| **Neurčené** | Zscaler beží bez virtuálneho adaptéra (filter driver / PAC proxy), takže adaptér nič nehovorí; zlyhal DNS preklad; alebo časť spojení ide cez tunel a časť mimo |
+| **Neurčené** | Zscaler beží bez virtuálneho adaptéra a nedá sa to overiť (pozri nižšie); zlyhal DNS preklad; alebo časť spojení ide cez tunel a časť mimo |
+
+### Zscaler bez virtuálneho adaptéra
+
+Ak Zscaler beží (`ZSATunnel`), ale nemá virtuálny adaptér, adaptér o tuneli nič nehovorí. Aplikácia vtedy použije iné dôkazy (len čítaním tabuľky TCP/UDP soketov s ID procesov a nastavení proxy, bez administrátorských práv):
+
+**Režim ovládača (WFP, Z-Tunnel 2.0).** Ovládač Zscaleru presmeruje spojenie aplikácie na lokálny port `ZSATunnel` (napr. 9000); v tabuľke spojení to vidno ako dvojicu aplikácia → IP cieľa:443 a `ZSATunnel` port 9000 ↔ IP cieľa:lokálny port aplikácie. `ZSATunnel` potom otvorí vlastné spojenie na IP cieľa, a to **aj pri cieli, ktorý ide cez tunel** (overené na ip.zscaler.com) – zabalenie do tunela prebieha pod úrovňou soketov. Z tabuľky spojení sa preto nedá zistiť, či `ZSATunnel` cieľ tuneluje alebo púšťa výnimkou (bypass) priamo, a cieľ s aktívnym spojením je **neurčené** s poznámkou, koľko jeho spojení Zscaler zachytil. Overiť to dá len stránka ip.zscaler.com (pre seba samu) alebo správca Zscaleru.
+
+**Režim proxy / PAC.** Systémový proxy alebo PAC skript sa vyhodnotí cez WinHTTP (rovnako ako v prehliadači). Ak posiela cieľ na Zscaler proxy (lokálny port `ZSATunnel` alebo hostiteľ `*zscaler*`) a nič sa nepripája priamo na IP cieľa → **cez tunel**; ak `ZSATunnel` nebeží a PAC povie DIRECT → **mimo tunela**.
+
+**Ďalej:** DNS vráti syntetickú IP `100.64.0.0/10` (Zscaler Private Access) → **cez tunel**; `ZSATunnel` nemá žiadne spojenie mimo počítača → **mimo tunela**. Vo všetkých ostatných prípadoch aplikácia radšej povie **neurčené** s dôvodom, než aby tipovala. UDP spojenia (QUIC/HTTP3) aplikácia nevyhodnocuje, hodnotí len TCP.
+
+Dôvod zaradenia je v stĺpci *Poznámka* v Prehľade cieľov a od verzie 1.7.0 aj v histórii.
 
 Upozornenie na aktívne spojenie sa zobrazuje len pre ciele s aktívnym spojením, ktoré nie sú v skupine *Mimo tunela*, a pri každom cieli uvádza jeho skupinu (napr. `github.com (cez tunel)`). Okno **Prehľad cieľov** ukazuje pre každý cieľ počet spojení, adaptér, IP adresy, poslednú zmenu trasy a dôvod zaradenia; v menu je súhrnný riadok.
 
@@ -56,7 +68,7 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
 
 - História je v `%AppData%\ZSWatchDog\history.jsonl` (jeden JSON záznam na riadok), nikam sa neposiela.
 - Uchováva sa podľa nastavenia *Uchovať históriu detekcií* (`HistoryRetentionDays`, predvolene 30 dní, max. 365, `0` = vypnuté); najviac 20 000 záznamov.
-- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti; riadky, kde cieľ išiel cez tunel, sú červené. Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
+- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
 
 ## Kontextové menu
 
@@ -80,9 +92,14 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
   "NotifyRouteChanges": true,
   "NotificationCooldownMinutes": 5,
   "HistoryRetentionDays": 30,
-  "WatchedTargets": [ "github.com", "chatgpt.com", "gemini.google.com", "192.168.1.1" ]
+  "IncludeDefaultTargets": true,
+  "WatchedTargets": [ "intranet.example.com" ]
 }
 ```
+
+Sledované ciele = **predvolené ciele aplikácie** (ak `IncludeDefaultTargets` je `true`) **+ vlastné ciele** z `WatchedTargets`, bez duplicít (porovnanie bez ohľadu na veľkosť písmen). Predvolené ciele sú v kóde (`AppConfig.DefaultTargets`) a do `config.json` sa neukladajú, takže nová verzia aplikácie ich môže rozšíriť aj existujúcim používateľom: `github.com`, `chatgpt.com`, `gemini.google.com`, `claude.ai`, `api.anthropic.com`, `youtube.com`, `facebook.com`, `instagram.com`, `web.whatsapp.com`, `messenger.com`, `viber.com`, `slack.com`, `app.slack.com`, `chat.google.com`, `messages.google.com`, `192.168.1.1`.
+
+V Nastaveniach sa predvolené ciele zapínajú zaškrtávacím políčkom *Sledovať aj predvolené ciele aplikácie* (zoznam je v jeho tooltipe); textové pole obsahuje len vlastné ciele a tabuľka stavov ukazuje pri každom cieli zdroj (*predvolený* / *vlastný*). Config zo staršej verzie (bez `IncludeDefaultTargets`) sa pri načítaní prevedie: predvolené ciele sa z `WatchedTargets` odstránia a políčko sa zapne, takže sa nič nestratí. Sledujú sa len presne zadané názvy, nie ich subdomény.
 
 ## Inštalácia
 
@@ -129,6 +146,6 @@ Na Linuxe/macOS (len kompilácia, aplikáciu tam nie je možné spustiť) treba 
 src/ZSWatchDog/
 ├── Program.cs                  # single-instance Mutex, spustenie TrayApplicationContext
 ├── Models/                     # AppConfig, ZscalerStatus, ZscalerDetectionResult, KillResult, TargetRoute, TargetObservation
-├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative
+├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative, SocketTableNative, SystemProxyResolver
 └── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, StatusIcon, NativeMethods
 ```

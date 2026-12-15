@@ -78,7 +78,7 @@ internal sealed class TargetRouteTracker
 
             _pending.Remove(target.Target);
             _confirmed[target.Target] = target.Route;
-            var change = new TargetRouteChange(target.Target, previous, target.Route, target.ConnectionCount, snapshot.TakenAt);
+            var change = new TargetRouteChange(target.Target, previous, target.Route, target.ConnectionCount, snapshot.TakenAt, target.Note);
             _lastChanges[target.Target] = change;
             changes.Add(change);
         }

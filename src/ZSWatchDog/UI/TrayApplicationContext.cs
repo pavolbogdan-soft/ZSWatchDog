@@ -116,7 +116,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             AppConfig config = _config;
-            List<string> targets = [.. config.WatchedTargets];
+            List<string> targets = [.. config.EffectiveTargets];
 
             (ZscalerDetectionResult result, TargetsSnapshot snapshot) = await Task.Run(() =>
             {
