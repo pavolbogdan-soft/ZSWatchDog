@@ -70,6 +70,15 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
 - Uchováva sa podľa nastavenia *Uchovať históriu detekcií* (`HistoryRetentionDays`, predvolene 30 dní, max. 365, `0` = vypnuté); najviac 20 000 záznamov.
 - Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
 
+### Export do CSV/JSON
+
+Okná **Prehľad cieľov** a **História detekcií** majú tlačidlo *Exportovať...*, ktoré uloží údaje do súboru, ktorý si vyberiete (nikam sa neposielajú):
+
+- Prehľad cieľov exportuje všetky sledované ciele (trasa, spojenia, adaptér, IP adresy, posledná zmena trasy, poznámka).
+- História exportuje všetky záznamy podľa aktuálneho filtra (aj nad limit 5 000 zobrazených riadkov), od najnovších, vrátane stĺpca *Dôvod*.
+- **CSV** je v UTF-8 s BOM, aby Excel správne zobrazil diakritiku; oddeľovač je oddeľovač zoznamu z nastavení Windows (pre slovenské nastavenie `;`). Hodnoty s oddeľovačom, úvodzovkami alebo zalomením riadku sú v úvodzovkách.
+- **JSON** (UTF-8 bez BOM) obsahuje čas exportu, verziu aplikácie, pri histórii použitý filter a strojovo čitateľné hodnoty (časy v ISO 8601 s časovým pásmom, trasy a stavy ako `ThroughTunnel`, `Red`…) spolu so slovenskými textami.
+
 ## Kontextové menu
 
 - aktuálny stav (len na čítanie)
@@ -146,6 +155,6 @@ Na Linuxe/macOS (len kompilácia, aplikáciu tam nie je možné spustiť) treba 
 src/ZSWatchDog/
 ├── Program.cs                  # single-instance Mutex, spustenie TrayApplicationContext
 ├── Models/                     # AppConfig, ZscalerStatus, ZscalerDetectionResult, KillResult, TargetRoute, TargetObservation
-├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative, SocketTableNative, SystemProxyResolver
-└── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, StatusIcon, NativeMethods
+├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative, SocketTableNative, SystemProxyResolver, ExportService
+└── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, ExportDialog, StatusIcon, NativeMethods
 ```
