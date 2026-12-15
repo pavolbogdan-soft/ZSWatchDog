@@ -24,14 +24,7 @@ Aplikácia pri každej kontrole pasívne (len čítaním tabuľky TCP spojení, 
 
 Ak Zscaler beží (`ZSATunnel`), ale nemá virtuálny adaptér, adaptér o tuneli nič nehovorí. Aplikácia vtedy použije iné dôkazy (len čítaním tabuľky TCP/UDP soketov s ID procesov a nastavení proxy, bez administrátorských práv):
 
-**Režim ovládača (WFP, Z-Tunnel 2.0).** Ovládač Zscaleru presmeruje spojenie aplikácie na lokálny port `ZSATunnel` (napr. 9000). V tabuľke spojení to vidno ako dvojicu: aplikácia → IP cieľa:443 a `ZSATunnel` port 9000 ↔ IP cieľa:lokálny port aplikácie. Pre každé aktívne spojenie na cieľ:
-
-- presmerované a `ZSATunnel` má vlastné spojenie priamo na IP cieľa → Zscaler cieľ obchádza (bypass) → **mimo tunela**,
-- presmerované a `ZSATunnel` nemá spojenie na IP cieľa (posiela ho do Zscaler cloudu) → **cez tunel**,
-- nepresmerované → **mimo tunela**,
-- kombinácia → **neurčené** (s počtami).
-
-Bez aktívneho spojenia sa trasa v tomto režime zistiť nedá; cieľ si 12 hodín ponechá výsledok posledného spojenia (v poznámke *podľa posledného spojenia o HH:mm*), inak je **neurčené**.
+**Režim ovládača (WFP, Z-Tunnel 2.0).** Ovládač Zscaleru presmeruje spojenie aplikácie na lokálny port `ZSATunnel` (napr. 9000); v tabuľke spojení to vidno ako dvojicu aplikácia → IP cieľa:443 a `ZSATunnel` port 9000 ↔ IP cieľa:lokálny port aplikácie. `ZSATunnel` potom otvorí vlastné spojenie na IP cieľa, a to **aj pri cieli, ktorý ide cez tunel** (overené na ip.zscaler.com) – zabalenie do tunela prebieha pod úrovňou soketov. Z tabuľky spojení sa preto nedá zistiť, či `ZSATunnel` cieľ tuneluje alebo púšťa výnimkou (bypass) priamo, a cieľ s aktívnym spojením je **neurčené** s poznámkou, koľko jeho spojení Zscaler zachytil. Overiť to dá len stránka ip.zscaler.com (pre seba samu) alebo správca Zscaleru.
 
 **Režim proxy / PAC.** Systémový proxy alebo PAC skript sa vyhodnotí cez WinHTTP (rovnako ako v prehliadači). Ak posiela cieľ na Zscaler proxy (lokálny port `ZSATunnel` alebo hostiteľ `*zscaler*`) a nič sa nepripája priamo na IP cieľa → **cez tunel**; ak `ZSATunnel` nebeží a PAC povie DIRECT → **mimo tunela**.
 
@@ -99,9 +92,14 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
   "NotifyRouteChanges": true,
   "NotificationCooldownMinutes": 5,
   "HistoryRetentionDays": 30,
-  "WatchedTargets": [ "github.com", "chatgpt.com", "gemini.google.com", "192.168.1.1" ]
+  "IncludeDefaultTargets": true,
+  "WatchedTargets": [ "intranet.example.com" ]
 }
 ```
+
+Sledované ciele = **predvolené ciele aplikácie** (ak `IncludeDefaultTargets` je `true`) **+ vlastné ciele** z `WatchedTargets`, bez duplicít (porovnanie bez ohľadu na veľkosť písmen). Predvolené ciele sú v kóde (`AppConfig.DefaultTargets`) a do `config.json` sa neukladajú, takže nová verzia aplikácie ich môže rozšíriť aj existujúcim používateľom: `github.com`, `chatgpt.com`, `gemini.google.com`, `claude.ai`, `api.anthropic.com`, `youtube.com`, `facebook.com`, `instagram.com`, `web.whatsapp.com`, `messenger.com`, `viber.com`, `slack.com`, `app.slack.com`, `chat.google.com`, `messages.google.com`, `192.168.1.1`.
+
+V Nastaveniach sa predvolené ciele zapínajú zaškrtávacím políčkom *Sledovať aj predvolené ciele aplikácie* (zoznam je v jeho tooltipe); textové pole obsahuje len vlastné ciele a tabuľka stavov ukazuje pri každom cieli zdroj (*predvolený* / *vlastný*). Config zo staršej verzie (bez `IncludeDefaultTargets`) sa pri načítaní prevedie: predvolené ciele sa z `WatchedTargets` odstránia a políčko sa zapne, takže sa nič nestratí. Sledujú sa len presne zadané názvy, nie ich subdomény.
 
 ## Inštalácia
 

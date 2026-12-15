@@ -32,12 +32,6 @@ public sealed class ZscalerDetectorService
 
     private readonly SystemProxyResolver _proxy = new();
 
-    /// <summary>How long the verdict of the last live connection is reused for an idle target in driver mode.</summary>
-    private static readonly TimeSpan DriverVerdictLifetime = TimeSpan.FromHours(12);
-
-    private readonly ConcurrentDictionary<string, (TargetRoute Route, string Note, DateTime At)> _lastDriverVerdicts =
-        new(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>Evaluates the current Green / Yellow / Red state.</summary>
     public ZscalerDetectionResult DetectStatus()
     {
@@ -168,7 +162,6 @@ public sealed class ZscalerDetectorService
         {
             List<string> owners = matching.Select(c => ProcessName(c.ProcessId, processNames)).ToList();
             int intercepted = matching.Count(evidence.IsRedirected);
-            int tunnelDirect = evidence.OutboundTo(targetAddresses);
             var input = new NoAdapterInput(
                 evidence.TunnelRunning,
                 evidence.CloudConnections,
@@ -179,22 +172,8 @@ public sealed class ZscalerDetectorService
                 owners,
                 evidence.RedirectMode,
                 intercepted,
-                matching.Count - intercepted,
-                tunnelDirect);
+                matching.Count - intercepted);
             (route, note) = ClassifyWithoutAdapter(input);
-
-            // In driver mode only a live connection tells the route. Zscaler's forwarding rules are per
-            // destination and rarely change, so an idle target keeps the verdict of its last connection.
-            if (evidence.RedirectMode && matching.Count > 0 && route != TargetRoute.Undetermined)
-            {
-                _lastDriverVerdicts[host] = (route, note, DateTime.Now);
-            }
-            else if (evidence.RedirectMode && matching.Count == 0 &&
-                     _lastDriverVerdicts.TryGetValue(host, out var last) &&
-                     DateTime.Now - last.At < DriverVerdictLifetime)
-            {
-                (route, note) = (last.Route, $"podľa posledného spojenia o {last.At:HH:mm}: {last.Note}");
-            }
         }
         else
         {
@@ -253,7 +232,6 @@ public sealed class ZscalerDetectorService
     /// </param>
     /// <param name="Intercepted">App connections to the target that have such a redirected ZSATunnel counterpart.</param>
     /// <param name="NotIntercepted">App connections to the target without a counterpart (not redirected by the driver).</param>
-    /// <param name="TunnelDirect">ZSATunnel's own outgoing connections straight to the target's IP (Zscaler bypass).</param>
     internal sealed record NoAdapterInput(
         bool TunnelRunning,
         int CloudConnections,
@@ -264,8 +242,7 @@ public sealed class ZscalerDetectorService
         IReadOnlyList<string> DirectOwners,
         bool RedirectMode = false,
         int Intercepted = 0,
-        int NotIntercepted = 0,
-        int TunnelDirect = 0);
+        int NotIntercepted = 0);
 
     /// <summary>
     /// Classifies a target while Zscaler is active without a virtual adapter (Z-Tunnel 2.0 filter driver,
@@ -337,33 +314,19 @@ public sealed class ZscalerDetectorService
     }
 
     /// <summary>
-    /// Driver (WFP) mode: every app connection is redirected to ZSATunnel's local port. ZSATunnel then either
-    /// opens its own connection straight to the destination (bypass, traffic leaves outside the tunnel) or
-    /// forwards it to the Zscaler cloud (through the tunnel). Connections the driver did not redirect go out directly.
+    /// Driver (WFP) mode: the driver redirects app connections to ZSATunnel's local port. Whether ZSATunnel then
+    /// forwards a connection through the tunnel or lets it out as a bypass cannot be seen from the socket tables:
+    /// verified on a real machine, ZSATunnel opens its own connection to the destination's IP in both cases (the
+    /// tunnelled one is wrapped below the socket layer). So the result stays undetermined; the note says what was seen.
     /// </summary>
     private static (TargetRoute Route, string Note) ClassifyRedirected(NoAdapterInput input)
     {
         int total = input.Intercepted + input.NotIntercepted;
-        int bypassed = Math.Min(input.Intercepted, input.TunnelDirect);
-        int tunneled = input.Intercepted - bypassed;
-        int outside = input.NotIntercepted + bypassed;
-
-        string details = $"ovládač presmeroval {input.Intercepted} z {total} spojení na ZSATunnel, " +
-                         $"ZSATunnel má {input.TunnelDirect} vlastných spojení priamo na IP cieľa";
-        if (tunneled == total)
-        {
-            return (TargetRoute.ThroughTunnel, $"ZSATunnel posiela spojenia do Zscaler cloudu ({details})");
-        }
-
-        if (outside == total)
-        {
-            string why = input.NotIntercepted == total
-                ? "ovládač Zscaleru spojenia nezachytil"
-                : "Zscaler cieľ obchádza (bypass) a ZSATunnel ho posiela priamo";
-            return (TargetRoute.OutsideTunnel, $"{why} ({details})");
-        }
-
-        return (TargetRoute.Undetermined, $"zmiešané: cez tunel {tunneled}, mimo {outside} z {total} spojení ({details})");
+        string seen = input.Intercepted == total
+            ? $"Zscaler ovládač presmeroval všetky spojenia ({total}) na ZSATunnel"
+            : $"Zscaler ovládač presmeroval {input.Intercepted} z {total} spojení na ZSATunnel";
+        return (TargetRoute.Undetermined,
+            $"{seen}; či ich posiela do tunela alebo výnimkou (bypass) priamo, sa z tabuľky spojení zistiť nedá");
     }
 
     private static string ProxyText(ProxyDecision proxy) => proxy.Source switch
@@ -455,14 +418,9 @@ public sealed class ZscalerDetectorService
         /// <summary>Remote ends of redirected sockets: (original destination, app's local port).</summary>
         public HashSet<(IPAddress Remote, int Port)> Redirected { get; } = [];
 
-        /// <summary>Remote addresses of ZSATunnel's own outgoing connections (cloud or bypass destinations).</summary>
-        public List<IPAddress> Outbound { get; } = [];
-
         public bool RedirectMode => Redirected.Count > 0;
 
         public bool IsRedirected(TcpSocketRow app) => Redirected.Contains((app.Remote, app.LocalPort));
-
-        public int OutboundTo(HashSet<IPAddress> addresses) => Outbound.Count(addresses.Contains);
 
         public int CloudConnections { get; private set; }
 
@@ -509,7 +467,6 @@ public sealed class ZscalerDetectorService
                 }
                 else
                 {
-                    evidence.Outbound.Add(socket.Remote);
                     evidence.CloudConnections++;
                 }
             }
