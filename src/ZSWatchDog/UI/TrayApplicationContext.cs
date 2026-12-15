@@ -12,10 +12,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private const int MaxTooltipLength = 63;   // NOTIFYICONDATA.szTip limit used by older Windows APIs
     private const int MaxBalloonTextLength = 255;
     private const string AppName = "ZSWatchDog";
+    private const int MaxListedRouteChanges = 4;
 
     private readonly ConfigService _configService = new();
     private readonly StartupService _startupService = new();
     private readonly ZscalerDetectorService _detector = new();
+    private readonly TargetRouteTracker _routeTracker = new();
 
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
@@ -36,6 +38,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private TargetsOverviewForm? _overviewForm;
     private ZscalerDetectionResult? _lastResult;
     private TargetsSnapshot _lastSnapshot = TargetsSnapshot.Empty;
+    private BalloonAction _balloonAction = BalloonAction.None;
+
+    /// <summary>What a click on the currently shown balloon does.</summary>
+    private enum BalloonAction
+    {
+        None,
+        KillSwitch,
+        ShowOverview,
+    }
 
     public TrayApplicationContext()
     {
@@ -69,7 +80,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ContextMenuStrip = _menu,
             Text = AppName,
         };
-        _notifyIcon.BalloonTipClicked += (_, _) => ConfirmAndKillZscaler();
+        _notifyIcon.BalloonTipClicked += (_, _) => OnBalloonClicked();
         _notifyIcon.DoubleClick += (_, _) => ShowSettings();
 
         ApplyStatusIcon(ZscalerStatus.Green);
@@ -119,10 +130,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
             // Warn only about connected targets that are not known to bypass Zscaler.
             IReadOnlyList<string> hits = result.Status != ZscalerStatus.Green ? snapshot.ActiveNotOutside() : [];
 
+            IReadOnlyList<TargetRouteChange> changes = _routeTracker.Update(snapshot);
+
             _lastResult = result;
             _lastSnapshot = snapshot;
             UpdateUi(result, snapshot, hits);
-            MaybeNotify(result, hits, config);
+            if (!MaybeNotifyRouteChanges(result, changes, config))
+            {
+                MaybeNotify(result, snapshot, hits, config);
+            }
         }
         catch (Exception ex)
         {
@@ -156,7 +172,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         if (_overviewForm is { IsDisposed: false })
         {
-            _overviewForm.UpdateSnapshot(result, snapshot);
+            _overviewForm.UpdateSnapshot(result, snapshot, _routeTracker.LastChanges);
         }
     }
 
@@ -194,7 +210,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
             form.Dispose();
         };
-        form.UpdateSnapshot(_lastResult, _lastSnapshot);
+        form.UpdateSnapshot(_lastResult, _lastSnapshot, _routeTracker.LastChanges);
         _overviewForm = form;
         form.Show();
         form.Activate();
@@ -219,7 +235,56 @@ internal sealed class TrayApplicationContext : ApplicationContext
         oldIcon?.Dispose();
     }
 
-    private void MaybeNotify(ZscalerDetectionResult result, IReadOnlyList<string> hits, AppConfig config)
+    /// <summary>
+    /// Shows one balloon summarising the route changes confirmed by the last check.
+    /// Not limited by the cooldown (every change is reported once), but it restarts the cooldown
+    /// so the "active connection" balloon does not follow right after it.
+    /// </summary>
+    /// <returns><c>true</c> when a balloon was shown.</returns>
+    private bool MaybeNotifyRouteChanges(ZscalerDetectionResult result, IReadOnlyList<TargetRouteChange> changes, AppConfig config)
+    {
+        if (changes.Count == 0 || !config.ShowNotifications || !config.NotifyRouteChanges)
+        {
+            return false;
+        }
+
+        // Moving into the tunnel (or losing certainty while Zscaler runs) is the risky direction.
+        bool risky = result.Status != ZscalerStatus.Green && changes.Any(c => c.To != TargetRoute.OutsideTunnel);
+        bool allOutside = changes.All(c => c.To == TargetRoute.OutsideTunnel);
+
+        string title = changes.Count == 1
+            ? $"{changes[0].Target}: {changes[0].To.ToDisplayText()}"
+            : allOutside
+                ? $"{changes.Count} cieľov je teraz mimo tunela"
+                : $"Zmena trasy pre {changes.Count} cieľov";
+
+        IEnumerable<string> lines = changes
+            .OrderByDescending(c => c.ConnectionCount > 0)
+            .ThenBy(c => c.Target, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxListedRouteChanges)
+            .Select(FormatRouteChange);
+        string text = string.Join(Environment.NewLine, lines);
+        if (changes.Count > MaxListedRouteChanges)
+        {
+            text += Environment.NewLine + $"… a ďalšie ({changes.Count - MaxListedRouteChanges})";
+        }
+
+        text += Environment.NewLine + (risky
+            ? "Kliknite sem pre ukončenie Zscaleru."
+            : "Kliknite sem pre prehľad cieľov.");
+
+        ShowBalloon(title, text, risky ? ToolTipIcon.Warning : ToolTipIcon.Info,
+            risky ? BalloonAction.KillSwitch : BalloonAction.ShowOverview);
+        _lastNotificationUtc = DateTime.UtcNow;
+        return true;
+    }
+
+    private static string FormatRouteChange(TargetRouteChange change) =>
+        change.ConnectionCount > 0
+            ? $"{change.Target}: {change.Transition} (spojenia: {change.ConnectionCount})"
+            : $"{change.Target}: {change.Transition}";
+
+    private void MaybeNotify(ZscalerDetectionResult result, TargetsSnapshot snapshot, IReadOnlyList<string> hits, AppConfig config)
     {
         if (result.Status == ZscalerStatus.Green || !config.ShowNotifications || hits.Count == 0)
         {
@@ -237,11 +302,37 @@ internal sealed class TrayApplicationContext : ApplicationContext
         string title = result.Status == ZscalerStatus.Red
             ? "Prevádzka ide cez Zscaler tunel"
             : "Zscaler je čiastočne aktívny";
+        // Name the route of every hit so "through tunnel" and "undetermined" are told apart.
+        IEnumerable<string> described = hits.Select(hit =>
+            snapshot.Targets.FirstOrDefault(t => string.Equals(t.Target, hit, StringComparison.OrdinalIgnoreCase)) is { } target
+                ? $"{hit} ({target.Route.ToDisplayText()})"
+                : hit);
         string text =
-            $"Aktívne spojenie na: {string.Join(", ", hits)}" + Environment.NewLine +
+            $"Aktívne spojenie na: {string.Join(", ", described)}" + Environment.NewLine +
             "Kliknite sem pre ukončenie Zscaleru.";
 
-        _notifyIcon.ShowBalloonTip(10_000, title, Truncate(text, MaxBalloonTextLength), ToolTipIcon.Warning);
+        ShowBalloon(title, text, ToolTipIcon.Warning, BalloonAction.KillSwitch);
+    }
+
+    private void ShowBalloon(string title, string text, ToolTipIcon icon, BalloonAction action)
+    {
+        _balloonAction = action;
+        _notifyIcon.ShowBalloonTip(10_000, title, Truncate(text, MaxBalloonTextLength), icon);
+    }
+
+    private void OnBalloonClicked()
+    {
+        BalloonAction action = _balloonAction;
+        _balloonAction = BalloonAction.None;
+        switch (action)
+        {
+            case BalloonAction.KillSwitch:
+                ConfirmAndKillZscaler();
+                break;
+            case BalloonAction.ShowOverview:
+                ShowOverview();
+                break;
+        }
     }
 
     private async void ConfirmAndKillZscaler()
@@ -275,6 +366,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             switch (result)
             {
                 case KillResult.Cancelled:
+                    _balloonAction = BalloonAction.None;
                     _notifyIcon.ShowBalloonTip(5_000, AppName,
                         "Ukončenie Zscaleru bolo zrušené (UAC výzva bola zamietnutá).", ToolTipIcon.Info);
                     break;

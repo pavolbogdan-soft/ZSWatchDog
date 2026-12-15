@@ -16,7 +16,13 @@ public sealed class AppConfig
     /// <summary>Show balloon notifications when a watched target is reached through Zscaler.</summary>
     public bool ShowNotifications { get; set; } = true;
 
-    /// <summary>Minimum delay between two balloon notifications.</summary>
+    /// <summary>
+    /// Also notify when a watched target changes its route (through tunnel / outside / undetermined).
+    /// These notifications are not subject to the cooldown; each change is reported once.
+    /// </summary>
+    public bool NotifyRouteChanges { get; set; } = true;
+
+    /// <summary>Minimum delay between two "active connection" balloon notifications.</summary>
     public int NotificationCooldownMinutes { get; set; } = 5;
 
     /// <summary>Domains, subdomains or IPv4/IPv6 addresses to watch for active TCP connections.</summary>
@@ -44,6 +50,7 @@ public sealed class AppConfig
     {
         CheckIntervalSeconds = CheckIntervalSeconds,
         ShowNotifications = ShowNotifications,
+        NotifyRouteChanges = NotifyRouteChanges,
         NotificationCooldownMinutes = NotificationCooldownMinutes,
         WatchedTargets = [.. WatchedTargets],
     };

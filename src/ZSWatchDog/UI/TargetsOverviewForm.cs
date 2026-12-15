@@ -26,7 +26,7 @@ internal sealed class TargetsOverviewForm : Form
         ShowInTaskbar = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
-        ClientSize = new Size(820, 420);
+        ClientSize = new Size(1030, 420);
         MinimumSize = new Size(560, 300);
         Padding = new Padding(10);
 
@@ -53,6 +53,7 @@ internal sealed class TargetsOverviewForm : Form
         _listView.Columns.Add("Spojenia", 70, HorizontalAlignment.Right);
         _listView.Columns.Add("Adaptér", 150);
         _listView.Columns.Add("IP adresy", 220);
+        _listView.Columns.Add("Posledná zmena trasy", 210);
         _listView.Columns.Add("Poznámka", 300);
         _listView.Groups.AddRange([_throughGroup, _outsideGroup, _undeterminedGroup]);
 
@@ -77,9 +78,13 @@ internal sealed class TargetsOverviewForm : Form
     }
 
     /// <summary>Replaces the content with a new snapshot. Must be called on the UI thread.</summary>
-    public void UpdateSnapshot(ZscalerDetectionResult? status, TargetsSnapshot snapshot)
+    public void UpdateSnapshot(
+        ZscalerDetectionResult? status,
+        TargetsSnapshot snapshot,
+        IReadOnlyDictionary<string, TargetRouteChange> lastChanges)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(lastChanges);
 
         string zscaler = status?.Description ?? "Zisťujem stav…";
         string adapter = snapshot.ZscalerAdapter is { } name
@@ -108,6 +113,9 @@ internal sealed class TargetsOverviewForm : Form
                 item.SubItems.Add(target.ConnectionCount.ToString());
                 item.SubItems.Add(string.Join(", ", target.Adapters));
                 item.SubItems.Add(string.Join(", ", target.Addresses));
+                item.SubItems.Add(lastChanges.TryGetValue(target.Target, out TargetRouteChange? change)
+                    ? $"{change.At:HH:mm:ss} {change.Transition}"
+                    : "–");
                 item.SubItems.Add(target.Note);
                 if (target.ConnectionCount == 0)
                 {
