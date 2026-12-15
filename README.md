@@ -20,7 +20,16 @@ Aplikácia pri každej kontrole pasívne (len čítaním tabuľky TCP spojení, 
 | **Mimo tunela** | spojenia idú cez iný adaptér, alebo Zscaler vôbec nebeží |
 | **Neurčené** | Zscaler beží bez virtuálneho adaptéra (filter driver / PAC proxy), takže adaptér nič nehovorí; zlyhal DNS preklad; alebo časť spojení ide cez tunel a časť mimo |
 
-Upozornenie sa zobrazuje len pre ciele s aktívnym spojením, ktoré nie sú v skupine *Mimo tunela*. Okno **Prehľad cieľov** ukazuje pre každý cieľ počet spojení, adaptér, IP adresy a dôvod zaradenia; v menu je súhrnný riadok.
+Upozornenie na aktívne spojenie sa zobrazuje len pre ciele s aktívnym spojením, ktoré nie sú v skupine *Mimo tunela*, a pri každom cieli uvádza jeho skupinu (napr. `github.com (cez tunel)`). Okno **Prehľad cieľov** ukazuje pre každý cieľ počet spojení, adaptér, IP adresy, poslednú zmenu trasy a dôvod zaradenia; v menu je súhrnný riadok.
+
+### Upozornenie na zmenu trasy
+
+Keď sledovaný cieľ prejde do inej skupiny (napr. *mimo tunela → cez tunel* po zapnutí Zscaleru alebo *cez tunel → neurčené*), aplikácia zobrazí jedno súhrnné upozornenie so zoznamom zmenených cieľov:
+
+- zmena sa počíta, až keď ju potvrdia **2 po sebe idúce kontroly** (krátke výkyvy, napr. výpadok DNS, sa nehlásia); prvá kontrola po štarte alebo po pridaní cieľa len nastaví východiskový stav,
+- tieto upozornenia nepodliehajú pauze medzi upozorneniami (každá zmena sa ohlási raz), ale pauzu reštartujú, aby hneď po nich nevyskočilo upozornenie na spojenie,
+- ak cieľ prešiel do tunela alebo do *neurčené* a Zscaler beží, kliknutie ponúkne Kill Switch; inak (napr. všetko *mimo tunela*) otvorí Prehľad cieľov,
+- dajú sa vypnúť v nastaveniach (*Upozorniť aj na zmenu trasy cieľa*, `NotifyRouteChanges`).
 
 ## Kontextové menu
 
@@ -40,6 +49,7 @@ Upozornenie sa zobrazuje len pre ciele s aktívnym spojením, ktoré nie sú v s
 {
   "CheckIntervalSeconds": 3,
   "ShowNotifications": true,
+  "NotifyRouteChanges": true,
   "NotificationCooldownMinutes": 5,
   "WatchedTargets": [ "github.com", "chatgpt.com", "gemini.google.com", "192.168.1.1" ]
 }

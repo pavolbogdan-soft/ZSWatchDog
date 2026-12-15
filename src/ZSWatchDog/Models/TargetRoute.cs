@@ -15,3 +15,14 @@ public enum TargetRoute
     /// </summary>
     Undetermined,
 }
+
+/// <summary>Slovak labels for <see cref="TargetRoute"/> used in the UI and notifications.</summary>
+public static class TargetRouteText
+{
+    public static string ToDisplayText(this TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => "cez tunel",
+        TargetRoute.OutsideTunnel => "mimo tunela",
+        _ => "neurčené",
+    };
+}
