@@ -30,6 +30,14 @@ public sealed class ZscalerDetectorService
     private readonly ConcurrentDictionary<string, (DateTime ResolvedAtUtc, IPAddress[] Addresses)> _dnsCache =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly SystemProxyResolver _proxy = new();
+
+    /// <summary>How long the verdict of the last live connection is reused for an idle target in driver mode.</summary>
+    private static readonly TimeSpan DriverVerdictLifetime = TimeSpan.FromHours(12);
+
+    private readonly ConcurrentDictionary<string, (TargetRoute Route, string Note, DateTime At)> _lastDriverVerdicts =
+        new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Evaluates the current Green / Yellow / Red state.</summary>
     public ZscalerDetectionResult DetectStatus()
     {
@@ -69,8 +77,9 @@ public sealed class ZscalerDetectorService
 
     /// <summary>
     /// Passively classifies every watched target as going through the Zscaler tunnel, outside it,
-    /// or undetermined. Only reads the TCP connection table, adapter list and routing table;
-    /// nothing is blocked or sent (apart from the cached DNS lookups of the target names).
+    /// or undetermined. Only reads the TCP/UDP tables, adapter list, routing table and proxy settings;
+    /// nothing is blocked or sent (apart from the cached DNS lookups of the target names and, when a PAC
+    /// script is configured, its download by WinHTTP, as the browsers do).
     /// </summary>
     /// <param name="watchedTargets">Targets as written in the configuration.</param>
     /// <param name="status">Zscaler state from <see cref="DetectStatus"/>.</param>
@@ -79,8 +88,15 @@ public sealed class ZscalerDetectorService
         ArgumentNullException.ThrowIfNull(watchedTargets);
 
         NetworkView network = NetworkView.Capture();
-        List<(IPAddress Local, IPAddress Remote)> connections = GetEstablishedConnections();
+        List<TcpSocketRow> sockets = GetTcpSockets();
+        List<TcpSocketRow> established = sockets.Where(s => s.State == SocketTableNative.TcpStateEstablished).ToList();
         bool hasTunnelAdapter = network.ZscalerAdapter is not null;
+
+        // Without a virtual adapter the adapter says nothing about Zscaler; collect other evidence instead.
+        TunnelEvidence? evidence = !hasTunnelAdapter && status != ZscalerStatus.Green
+            ? TunnelEvidence.Capture(sockets)
+            : null;
+        var processNames = new Dictionary<int, string>();
 
         var observations = new List<TargetObservation>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -92,7 +108,7 @@ public sealed class ZscalerDetectorService
                 continue;
             }
 
-            observations.Add(AnalyzeTarget(host, status, hasTunnelAdapter, network, connections));
+            observations.Add(AnalyzeTarget(host, status, hasTunnelAdapter, network, established, evidence, processNames));
         }
 
         return new TargetsSnapshot(DateTime.Now, network.ZscalerAdapter, observations);
@@ -103,7 +119,9 @@ public sealed class ZscalerDetectorService
         ZscalerStatus status,
         bool hasTunnelAdapter,
         NetworkView network,
-        List<(IPAddress Local, IPAddress Remote)> connections)
+        List<TcpSocketRow> connections,
+        TunnelEvidence? evidence,
+        Dictionary<int, string> processNames)
     {
         HashSet<IPAddress> targetAddresses = ResolveTarget(host).Select(Canonicalize).ToHashSet();
         if (targetAddresses.Count == 0)
@@ -111,7 +129,11 @@ public sealed class ZscalerDetectorService
             return new TargetObservation(host, TargetRoute.Undetermined, 0, [], [], "DNS preklad zlyhal");
         }
 
-        var matching = connections.Where(c => targetAddresses.Contains(c.Remote)).ToList();
+        // ZSATunnel's own sockets (redirected copies and its outgoing connections) are evidence, not app traffic.
+        var matching = connections
+            .Where(c => targetAddresses.Contains(c.Remote) &&
+                        (evidence is null || !evidence.TunnelProcessIds.Contains(c.ProcessId)))
+            .ToList();
 
         List<NicInfo?> paths;
         List<string> addresses;
@@ -139,19 +161,55 @@ public sealed class ZscalerDetectorService
             .Select(p => p?.Name ?? "neznámy")
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        int known = paths.Count(p => p is not null);
-        int throughTunnel = paths.Count(p => p is { IsZscaler: true });
 
-        (TargetRoute route, string note) = ClassifyRoute(status, hasTunnelAdapter, paths.Count, known, throughTunnel);
+        TargetRoute route;
+        string note;
+        if (evidence is not null)
+        {
+            List<string> owners = matching.Select(c => ProcessName(c.ProcessId, processNames)).ToList();
+            int intercepted = matching.Count(evidence.IsRedirected);
+            int tunnelDirect = evidence.OutboundTo(targetAddresses);
+            var input = new NoAdapterInput(
+                evidence.TunnelRunning,
+                evidence.CloudConnections,
+                evidence.UdpSockets,
+                IsZscalerProxy(evidence, _proxy.Evaluate(host), out ProxyDecision proxy),
+                proxy,
+                targetAddresses.All(IsZpaSyntheticAddress),
+                owners,
+                evidence.RedirectMode,
+                intercepted,
+                matching.Count - intercepted,
+                tunnelDirect);
+            (route, note) = ClassifyWithoutAdapter(input);
+
+            // In driver mode only a live connection tells the route. Zscaler's forwarding rules are per
+            // destination and rarely change, so an idle target keeps the verdict of its last connection.
+            if (evidence.RedirectMode && matching.Count > 0 && route != TargetRoute.Undetermined)
+            {
+                _lastDriverVerdicts[host] = (route, note, DateTime.Now);
+            }
+            else if (evidence.RedirectMode && matching.Count == 0 &&
+                     _lastDriverVerdicts.TryGetValue(host, out var last) &&
+                     DateTime.Now - last.At < DriverVerdictLifetime)
+            {
+                (route, note) = (last.Route, $"podľa posledného spojenia o {last.At:HH:mm}: {last.Note}");
+            }
+        }
+        else
+        {
+            int known = paths.Count(p => p is not null);
+            int throughTunnel = paths.Count(p => p is { IsZscaler: true });
+            (route, note) = ClassifyRoute(status, hasTunnelAdapter, paths.Count, known, throughTunnel);
+        }
+
         note = note.Length == 0 ? basis : $"{note}; {basis}";
-
         return new TargetObservation(host, route, matching.Count, adapters, addresses, note);
     }
 
     /// <summary>
-    /// Decides the route from the adapters seen for a target. Without a Zscaler virtual adapter
-    /// (filter driver or PAC proxy mode) the adapter says nothing about Zscaler, so an active
-    /// Zscaler then yields <see cref="TargetRoute.Undetermined"/> instead of a false "outside".
+    /// Decides the route from the adapters seen for a target when Zscaler is off or uses a virtual adapter.
+    /// With Zscaler active but no virtual adapter, <see cref="ClassifyWithoutAdapter"/> is used instead.
     /// </summary>
     internal static (TargetRoute Route, string Note) ClassifyRoute(
         ZscalerStatus status, bool hasTunnelAdapter, int total, int known, int throughTunnel)
@@ -160,7 +218,7 @@ public sealed class ZscalerDetectorService
         {
             return status == ZscalerStatus.Green
                 ? (TargetRoute.OutsideTunnel, "Zscaler nebeží")
-                : (TargetRoute.Undetermined, "Zscaler beží bez virtuálneho adaptéra (filter driver / PAC proxy), trasu nemožno určiť");
+                : (TargetRoute.Undetermined, "Zscaler beží bez virtuálneho adaptéra, trasu nemožno určiť");
         }
 
         if (known == 0)
@@ -179,6 +237,288 @@ public sealed class ZscalerDetectorService
         }
 
         return (TargetRoute.Undetermined, $"cez tunel {throughTunnel} z {total} spojení");
+    }
+
+    /// <summary>Evidence about one target when Zscaler is active without a virtual adapter.</summary>
+    /// <param name="TunnelRunning">ZSATunnel process is running.</param>
+    /// <param name="CloudConnections">Established TCP connections of ZSATunnel to non-loopback addresses.</param>
+    /// <param name="UdpSockets">UDP sockets of ZSATunnel bound to a non-loopback address (DTLS tunnel).</param>
+    /// <param name="ZscalerProxy">The system proxy / PAC sends the target to a Zscaler proxy.</param>
+    /// <param name="Proxy">Evaluated system proxy decision for the target.</param>
+    /// <param name="ZpaAddress">All resolved addresses are in 100.64.0.0/10 (ZPA synthetic IPs).</param>
+    /// <param name="DirectOwners">Processes (other than ZSATunnel) with a connection straight to the target's IP.</param>
+    /// <param name="RedirectMode">
+    /// The Zscaler WFP driver redirects connections to ZSATunnel (seen as ZSATunnel sockets on its listening
+    /// port whose remote end is the original destination and the app's local port).
+    /// </param>
+    /// <param name="Intercepted">App connections to the target that have such a redirected ZSATunnel counterpart.</param>
+    /// <param name="NotIntercepted">App connections to the target without a counterpart (not redirected by the driver).</param>
+    /// <param name="TunnelDirect">ZSATunnel's own outgoing connections straight to the target's IP (Zscaler bypass).</param>
+    internal sealed record NoAdapterInput(
+        bool TunnelRunning,
+        int CloudConnections,
+        int UdpSockets,
+        bool ZscalerProxy,
+        ProxyDecision Proxy,
+        bool ZpaAddress,
+        IReadOnlyList<string> DirectOwners,
+        bool RedirectMode = false,
+        int Intercepted = 0,
+        int NotIntercepted = 0,
+        int TunnelDirect = 0);
+
+    /// <summary>
+    /// Classifies a target while Zscaler is active without a virtual adapter (Z-Tunnel 2.0 filter driver,
+    /// local proxy or PAC). Only says "through" or "outside" when the evidence supports it; otherwise
+    /// returns <see cref="TargetRoute.Undetermined"/> with the reason, because a driver-level tunnel
+    /// cannot be observed from user mode without administrator rights.
+    /// </summary>
+    internal static (TargetRoute Route, string Note) ClassifyWithoutAdapter(NoAdapterInput input)
+    {
+        string owners = DescribeOwners(input.DirectOwners);
+
+        if (!input.TunnelRunning)
+        {
+            // Yellow: agent processes or proxy settings, but no tunnel process.
+            return input.Proxy.Kind switch
+            {
+                _ when input.ZscalerProxy =>
+                    (TargetRoute.ThroughTunnel, $"{ProxyText(input.Proxy)} smeruje cieľ na Zscaler proxy"),
+                ProxyDecisionKind.Proxy =>
+                    (TargetRoute.Undetermined, $"{ProxyText(input.Proxy)} smeruje cieľ na iný proxy než Zscaler"),
+                ProxyDecisionKind.Unknown =>
+                    (TargetRoute.Undetermined, $"ZSATunnel nebeží; {ProxyText(input.Proxy)} sa nepodarilo vyhodnotiť"),
+                _ => (TargetRoute.OutsideTunnel, $"ZSATunnel nebeží; {ProxyText(input.Proxy)}: priamo"),
+            };
+        }
+
+        if (input.ZpaAddress)
+        {
+            return (TargetRoute.ThroughTunnel, "DNS vrátil syntetickú IP 100.64.0.0/10 (Zscaler Private Access)");
+        }
+
+        if (input.CloudConnections == 0 && input.UdpSockets == 0)
+        {
+            return (TargetRoute.OutsideTunnel,
+                "ZSATunnel beží, ale nemá žiadne spojenie mimo počítača, tunel teda neprenáša dáta");
+        }
+
+        string tunnel = $"ZSATunnel: {input.CloudConnections} vlastných TCP spojení von, {input.UdpSockets} UDP soketov";
+
+        if (input.RedirectMode && input.Intercepted + input.NotIntercepted > 0)
+        {
+            return ClassifyRedirected(input);
+        }
+
+        if (input.RedirectMode)
+        {
+            return (TargetRoute.Undetermined,
+                "Zscaler ovládač (WFP) presmerúva spojenia na ZSATunnel; trasa sa dá zistiť len z aktívneho spojenia a cieľ teraz žiadne nemá");
+        }
+
+        if (input.ZscalerProxy)
+        {
+            return input.DirectOwners.Count == 0
+                ? (TargetRoute.ThroughTunnel, $"{ProxyText(input.Proxy)} smeruje cieľ na Zscaler proxy")
+                : (TargetRoute.Undetermined,
+                    $"{ProxyText(input.Proxy)} smeruje cieľ na Zscaler proxy, ale {owners} sa pripája priamo na IP cieľa");
+        }
+
+        string proxyPart = input.Proxy.Kind switch
+        {
+            ProxyDecisionKind.Proxy => $"{ProxyText(input.Proxy)} smeruje cieľ na iný proxy než Zscaler",
+            ProxyDecisionKind.Direct => $"{ProxyText(input.Proxy)}: priamo",
+            ProxyDecisionKind.Unknown => $"{ProxyText(input.Proxy)} sa nepodarilo vyhodnotiť",
+            _ => "systémový proxy nie je nastavený",
+        };
+        string ownersPart = input.DirectOwners.Count > 0 ? $"; priame spojenie: {owners}" : string.Empty;
+        return (TargetRoute.Undetermined,
+            $"tunel bez virtuálneho adaptéra (Z-Tunnel 2.0 ovládač) zachytáva prevádzku neviditeľne, trasu cieľa nemožno overiť; {proxyPart}; {tunnel}{ownersPart}");
+    }
+
+    /// <summary>
+    /// Driver (WFP) mode: every app connection is redirected to ZSATunnel's local port. ZSATunnel then either
+    /// opens its own connection straight to the destination (bypass, traffic leaves outside the tunnel) or
+    /// forwards it to the Zscaler cloud (through the tunnel). Connections the driver did not redirect go out directly.
+    /// </summary>
+    private static (TargetRoute Route, string Note) ClassifyRedirected(NoAdapterInput input)
+    {
+        int total = input.Intercepted + input.NotIntercepted;
+        int bypassed = Math.Min(input.Intercepted, input.TunnelDirect);
+        int tunneled = input.Intercepted - bypassed;
+        int outside = input.NotIntercepted + bypassed;
+
+        string details = $"ovládač presmeroval {input.Intercepted} z {total} spojení na ZSATunnel, " +
+                         $"ZSATunnel má {input.TunnelDirect} vlastných spojení priamo na IP cieľa";
+        if (tunneled == total)
+        {
+            return (TargetRoute.ThroughTunnel, $"ZSATunnel posiela spojenia do Zscaler cloudu ({details})");
+        }
+
+        if (outside == total)
+        {
+            string why = input.NotIntercepted == total
+                ? "ovládač Zscaleru spojenia nezachytil"
+                : "Zscaler cieľ obchádza (bypass) a ZSATunnel ho posiela priamo";
+            return (TargetRoute.OutsideTunnel, $"{why} ({details})");
+        }
+
+        return (TargetRoute.Undetermined, $"zmiešané: cez tunel {tunneled}, mimo {outside} z {total} spojení ({details})");
+    }
+
+    private static string ProxyText(ProxyDecision proxy) => proxy.Source switch
+    {
+        "PAC" => "PAC skript",
+        "WPAD" => "WPAD",
+        "" => "systémový proxy",
+        var other => other,
+    };
+
+    private static string DescribeOwners(IReadOnlyList<string> owners) => string.Join(", ",
+        owners.GroupBy(o => o, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(g => g.Count())
+            .Select(g => g.Count() > 1 ? $"{g.Key} ×{g.Count()}" : g.Key));
+
+    /// <summary>
+    /// True when the proxy chosen for the target is Zscaler: the local proxy port of ZSATunnel
+    /// (e.g. 127.0.0.1:9000) or a host name containing "zscaler" (Zscaler cloud gateways).
+    /// </summary>
+    private static bool IsZscalerProxy(TunnelEvidence evidence, ProxyDecision decision, out ProxyDecision proxy)
+    {
+        proxy = decision;
+        if (decision.Kind != ProxyDecisionKind.Proxy || decision.ProxyHost is not { } host)
+        {
+            return false;
+        }
+
+        if (host.Contains("zscaler", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        bool loopback = host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                        (IPAddress.TryParse(host, out IPAddress? ip) && IPAddress.IsLoopback(ip));
+        return loopback && evidence.LoopbackListenPorts.Contains(decision.ProxyPort);
+    }
+
+    /// <summary>100.64.0.0/10: carrier-grade NAT range that Zscaler Private Access hands out as synthetic IPs.</summary>
+    internal static bool IsZpaSyntheticAddress(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        byte[] b = address.GetAddressBytes();
+        return b[0] == 100 && (b[1] & 0xC0) == 64;
+    }
+
+    private static string ProcessName(int processId, Dictionary<int, string> cache)
+    {
+        if (processId <= 0)
+        {
+            return processId == 0 ? "System Idle" : "neznámy proces";
+        }
+
+        if (cache.TryGetValue(processId, out string? name))
+        {
+            return name;
+        }
+
+        try
+        {
+            using Process process = Process.GetProcessById(processId);
+            name = process.ProcessName;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            name = $"PID {processId}";
+        }
+
+        cache[processId] = name;
+        return name;
+    }
+
+    /// <summary>What ZSATunnel's sockets reveal (TCP and UDP tables, no administrator rights needed).</summary>
+    private sealed class TunnelEvidence
+    {
+        public HashSet<int> TunnelProcessIds { get; } = [];
+
+        public bool TunnelRunning => TunnelProcessIds.Count > 0;
+
+        /// <summary>Ports ZSATunnel listens on at loopback (its local proxy, e.g. 9000).</summary>
+        public HashSet<int> LoopbackListenPorts { get; } = [];
+
+        /// <summary>Ports ZSATunnel listens on, on any address (redirect targets of the driver).</summary>
+        public HashSet<int> ListenPorts { get; } = [];
+
+        /// <summary>Remote ends of redirected sockets: (original destination, app's local port).</summary>
+        public HashSet<(IPAddress Remote, int Port)> Redirected { get; } = [];
+
+        /// <summary>Remote addresses of ZSATunnel's own outgoing connections (cloud or bypass destinations).</summary>
+        public List<IPAddress> Outbound { get; } = [];
+
+        public bool RedirectMode => Redirected.Count > 0;
+
+        public bool IsRedirected(TcpSocketRow app) => Redirected.Contains((app.Remote, app.LocalPort));
+
+        public int OutboundTo(HashSet<IPAddress> addresses) => Outbound.Count(addresses.Contains);
+
+        public int CloudConnections { get; private set; }
+
+        public int UdpSockets { get; private set; }
+
+        public static TunnelEvidence Capture(List<TcpSocketRow> sockets)
+        {
+            var evidence = new TunnelEvidence();
+            try
+            {
+                foreach (Process process in Process.GetProcessesByName(TunnelProcess))
+                {
+                    evidence.TunnelProcessIds.Add(process.Id);
+                    process.Dispose();
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Process list not available; treat the tunnel as not running.
+            }
+
+            if (!evidence.TunnelRunning)
+            {
+                return evidence;
+            }
+
+            List<TcpSocketRow> own = sockets.Where(s => evidence.TunnelProcessIds.Contains(s.ProcessId)).ToList();
+            foreach (TcpSocketRow socket in own.Where(s => s.State == SocketTableNative.TcpStateListen))
+            {
+                evidence.ListenPorts.Add(socket.LocalPort);
+                if (IPAddress.IsLoopback(socket.Local) || SocketTableNative.IsUnspecified(socket.Local))
+                {
+                    evidence.LoopbackListenPorts.Add(socket.LocalPort);
+                }
+            }
+
+            foreach (TcpSocketRow socket in own.Where(s => s.State == SocketTableNative.TcpStateEstablished &&
+                                                           !IPAddress.IsLoopback(s.Remote)))
+            {
+                if (evidence.ListenPorts.Contains(socket.LocalPort))
+                {
+                    // Accepted on the proxy port from a non-loopback "remote": a connection redirected by the driver.
+                    evidence.Redirected.Add((socket.Remote, socket.RemotePort));
+                }
+                else
+                {
+                    evidence.Outbound.Add(socket.Remote);
+                    evidence.CloudConnections++;
+                }
+            }
+
+            evidence.UdpSockets = (SocketTableNative.GetUdpTable() ?? [])
+                .Count(u => evidence.TunnelProcessIds.Contains(u.ProcessId) &&
+                            !IPAddress.IsLoopback(Canonicalize(u.Local)));
+            return evidence;
+        }
     }
 
     /// <summary>
@@ -303,16 +643,33 @@ public sealed class ZscalerDetectorService
         return addresses;
     }
 
-    private static List<(IPAddress Local, IPAddress Remote)> GetEstablishedConnections()
+    /// <summary>
+    /// All TCP sockets with their owning process. Falls back to the managed API (no process ids,
+    /// only established connections) when the native table cannot be read.
+    /// </summary>
+    private static List<TcpSocketRow> GetTcpSockets()
     {
-        var result = new List<(IPAddress Local, IPAddress Remote)>();
+        if (SocketTableNative.GetTcpTable() is { } rows)
+        {
+            return rows
+                .Select(r => r with { Local = Canonicalize(r.Local), Remote = Canonicalize(r.Remote) })
+                .ToList();
+        }
+
+        var result = new List<TcpSocketRow>();
         try
         {
             foreach (TcpConnectionInformation connection in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections())
             {
                 if (connection.State == TcpState.Established)
                 {
-                    result.Add((Canonicalize(connection.LocalEndPoint.Address), Canonicalize(connection.RemoteEndPoint.Address)));
+                    result.Add(new TcpSocketRow(
+                        Canonicalize(connection.LocalEndPoint.Address),
+                        connection.LocalEndPoint.Port,
+                        Canonicalize(connection.RemoteEndPoint.Address),
+                        connection.RemoteEndPoint.Port,
+                        SocketTableNative.TcpStateEstablished,
+                        -1));
                 }
             }
         }

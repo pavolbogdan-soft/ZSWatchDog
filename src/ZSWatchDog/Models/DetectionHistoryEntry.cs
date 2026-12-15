@@ -27,6 +27,10 @@ public enum DetectionHistoryKind
 /// <param name="ConnectionCount">Established TCP connections to the target at that time.</param>
 /// <param name="Zscaler">Zscaler traffic-light state at that time.</param>
 /// <param name="PreviousZscaler">Previous Zscaler state, only for <see cref="DetectionHistoryKind.ZscalerStatusChange"/>.</param>
+/// <param name="Note">
+/// Why the target got its route (<see cref="TargetObservation.Note"/>), or the Zscaler indicators for a state change.
+/// <c>null</c> in entries written before version 1.7.0.
+/// </param>
 public sealed record DetectionHistoryEntry(
     DateTime At,
     DetectionHistoryKind Kind,
@@ -35,7 +39,8 @@ public sealed record DetectionHistoryEntry(
     TargetRoute? PreviousRoute,
     int ConnectionCount,
     ZscalerStatus Zscaler,
-    ZscalerStatus? PreviousZscaler = null)
+    ZscalerStatus? PreviousZscaler = null,
+    string? Note = null)
 {
     /// <summary>Slovak description of the event for the history window.</summary>
     [JsonIgnore]

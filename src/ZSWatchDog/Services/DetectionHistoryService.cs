@@ -97,7 +97,7 @@ internal sealed class DetectionHistoryService
         if (_lastZscaler is { } previousZscaler && previousZscaler != status.Status)
         {
             added.Add(new DetectionHistoryEntry(at, DetectionHistoryKind.ZscalerStatusChange, null, null, null, 0,
-                status.Status, previousZscaler));
+                status.Status, previousZscaler, NoteOrNull(string.Join(", ", status.Reasons))));
         }
 
         _lastZscaler = status.Status;
@@ -107,7 +107,7 @@ internal sealed class DetectionHistoryService
         {
             baselineTargets.Add(target.Target);
             added.Add(new DetectionHistoryEntry(at, DetectionHistoryKind.Baseline, target.Target, target.Route, null,
-                target.ConnectionCount, status.Status));
+                target.ConnectionCount, status.Status, Note: NoteOrNull(target.Note)));
             if (target.ConnectionCount > 0)
             {
                 _lastConnectionLogged[target.Target] = (target.Route, at);
@@ -119,7 +119,7 @@ internal sealed class DetectionHistoryService
         {
             changedTargets.Add(change.Target);
             added.Add(new DetectionHistoryEntry(change.At, DetectionHistoryKind.RouteChange, change.Target, change.To,
-                change.From, change.ConnectionCount, status.Status));
+                change.From, change.ConnectionCount, status.Status, Note: NoteOrNull(change.Note)));
             if (change.ConnectionCount > 0)
             {
                 _lastConnectionLogged[change.Target] = (change.To, change.At);
@@ -147,7 +147,7 @@ internal sealed class DetectionHistoryService
 
             _lastConnectionLogged[target.Target] = (target.Route, at);
             added.Add(new DetectionHistoryEntry(at, DetectionHistoryKind.ConnectionStarted, target.Target, target.Route,
-                null, target.ConnectionCount, status.Status));
+                null, target.ConnectionCount, status.Status, Note: NoteOrNull(target.Note)));
         }
 
         // Forget per-target state of targets removed from the configuration.
@@ -274,6 +274,8 @@ internal sealed class DetectionHistoryService
             Debug.WriteLine($"ZSWatchDog: failed to rewrite history: {ex}");
         }
     }
+
+    private static string? NoteOrNull(string? note) => string.IsNullOrWhiteSpace(note) ? null : note;
 
     private static string Serialize(DetectionHistoryEntry entry) => JsonSerializer.Serialize(entry, JsonOptions);
 

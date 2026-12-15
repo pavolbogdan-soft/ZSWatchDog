@@ -18,7 +18,26 @@ Aplikácia pri každej kontrole pasívne (len čítaním tabuľky TCP spojení, 
 |---|---|
 | **Cez Zscaler tunel** | aktívne spojenia na cieľ idú cez virtuálny adaptér Zscaler (bez spojenia: smerovacia tabuľka vedie cez tento adaptér) |
 | **Mimo tunela** | spojenia idú cez iný adaptér, alebo Zscaler vôbec nebeží |
-| **Neurčené** | Zscaler beží bez virtuálneho adaptéra (filter driver / PAC proxy), takže adaptér nič nehovorí; zlyhal DNS preklad; alebo časť spojení ide cez tunel a časť mimo |
+| **Neurčené** | Zscaler beží bez virtuálneho adaptéra a nedá sa to overiť (pozri nižšie); zlyhal DNS preklad; alebo časť spojení ide cez tunel a časť mimo |
+
+### Zscaler bez virtuálneho adaptéra
+
+Ak Zscaler beží (`ZSATunnel`), ale nemá virtuálny adaptér, adaptér o tuneli nič nehovorí. Aplikácia vtedy použije iné dôkazy (len čítaním tabuľky TCP/UDP soketov s ID procesov a nastavení proxy, bez administrátorských práv):
+
+**Režim ovládača (WFP, Z-Tunnel 2.0).** Ovládač Zscaleru presmeruje spojenie aplikácie na lokálny port `ZSATunnel` (napr. 9000). V tabuľke spojení to vidno ako dvojicu: aplikácia → IP cieľa:443 a `ZSATunnel` port 9000 ↔ IP cieľa:lokálny port aplikácie. Pre každé aktívne spojenie na cieľ:
+
+- presmerované a `ZSATunnel` má vlastné spojenie priamo na IP cieľa → Zscaler cieľ obchádza (bypass) → **mimo tunela**,
+- presmerované a `ZSATunnel` nemá spojenie na IP cieľa (posiela ho do Zscaler cloudu) → **cez tunel**,
+- nepresmerované → **mimo tunela**,
+- kombinácia → **neurčené** (s počtami).
+
+Bez aktívneho spojenia sa trasa v tomto režime zistiť nedá; cieľ si 12 hodín ponechá výsledok posledného spojenia (v poznámke *podľa posledného spojenia o HH:mm*), inak je **neurčené**.
+
+**Režim proxy / PAC.** Systémový proxy alebo PAC skript sa vyhodnotí cez WinHTTP (rovnako ako v prehliadači). Ak posiela cieľ na Zscaler proxy (lokálny port `ZSATunnel` alebo hostiteľ `*zscaler*`) a nič sa nepripája priamo na IP cieľa → **cez tunel**; ak `ZSATunnel` nebeží a PAC povie DIRECT → **mimo tunela**.
+
+**Ďalej:** DNS vráti syntetickú IP `100.64.0.0/10` (Zscaler Private Access) → **cez tunel**; `ZSATunnel` nemá žiadne spojenie mimo počítača → **mimo tunela**. Vo všetkých ostatných prípadoch aplikácia radšej povie **neurčené** s dôvodom, než aby tipovala. UDP spojenia (QUIC/HTTP3) aplikácia nevyhodnocuje, hodnotí len TCP.
+
+Dôvod zaradenia je v stĺpci *Poznámka* v Prehľade cieľov a od verzie 1.7.0 aj v histórii.
 
 Upozornenie na aktívne spojenie sa zobrazuje len pre ciele s aktívnym spojením, ktoré nie sú v skupine *Mimo tunela*, a pri každom cieli uvádza jeho skupinu (napr. `github.com (cez tunel)`). Okno **Prehľad cieľov** ukazuje pre každý cieľ počet spojení, adaptér, IP adresy, poslednú zmenu trasy a dôvod zaradenia; v menu je súhrnný riadok.
 
@@ -56,7 +75,7 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
 
 - História je v `%AppData%\ZSWatchDog\history.jsonl` (jeden JSON záznam na riadok), nikam sa neposiela.
 - Uchováva sa podľa nastavenia *Uchovať históriu detekcií* (`HistoryRetentionDays`, predvolene 30 dní, max. 365, `0` = vypnuté); najviac 20 000 záznamov.
-- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti; riadky, kde cieľ išiel cez tunel, sú červené. Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
+- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
 
 ## Kontextové menu
 
@@ -129,6 +148,6 @@ Na Linuxe/macOS (len kompilácia, aplikáciu tam nie je možné spustiť) treba 
 src/ZSWatchDog/
 ├── Program.cs                  # single-instance Mutex, spustenie TrayApplicationContext
 ├── Models/                     # AppConfig, ZscalerStatus, ZscalerDetectionResult, KillResult, TargetRoute, TargetObservation
-├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative
+├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative, SocketTableNative, SystemProxyResolver
 └── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, StatusIcon, NativeMethods
 ```
