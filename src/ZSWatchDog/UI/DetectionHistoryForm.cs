@@ -32,6 +32,10 @@ internal sealed class DetectionHistoryForm : Form
     private readonly ListView _listView;
     private readonly Label _footerLabel;
     private readonly Label _disabledLabel;
+    private readonly ToolTip _toolTip = new();
+
+    /// <summary>All entries matching the current filter (oldest first), not capped by <see cref="MaxShownRows"/>.</summary>
+    private List<DetectionHistoryEntry> _matching = [];
 
     public DetectionHistoryForm(DetectionHistoryService history, string? target = null)
     {
@@ -119,7 +123,11 @@ internal sealed class DetectionHistoryForm : Form
         clearButton.Click += (_, _) => ConfirmAndClear();
         var folderButton = new Button { Text = "Otvoriť priečinok", AutoSize = true };
         folderButton.Click += (_, _) => OpenFolder();
-        buttons.Controls.AddRange([closeButton, clearButton, folderButton]);
+        var exportButton = new Button { Text = "Exportovať...", AutoSize = true };
+        _toolTip.SetToolTip(
+            exportButton, "Uloží všetky záznamy podľa aktuálneho filtra (aj nad limit zobrazených riadkov) do CSV alebo JSON.");
+        exportButton.Click += (_, _) => Export();
+        buttons.Controls.AddRange([closeButton, clearButton, folderButton, exportButton]);
         bottom.Controls.Add(_footerLabel, 0, 0);
         bottom.Controls.Add(buttons, 1, 0);
 
@@ -149,6 +157,7 @@ internal sealed class DetectionHistoryForm : Form
         if (disposing)
         {
             _history.Changed -= OnHistoryChanged;
+            _toolTip.Dispose();
         }
 
         base.Dispose(disposing);
@@ -219,6 +228,7 @@ internal sealed class DetectionHistoryForm : Form
         }
 
         List<DetectionHistoryEntry> matching = query.ToList();
+        _matching = matching;
 
         _listView.BeginUpdate();
         try
@@ -264,6 +274,19 @@ internal sealed class DetectionHistoryForm : Form
         }
 
         return item;
+    }
+
+    /// <summary>Exports the filtered entries, newest first like the list.</summary>
+    private void Export()
+    {
+        List<DetectionHistoryEntry> entries = Enumerable.Reverse(_matching).ToList();
+        string filter = $"Cieľ: {_targetCombo.SelectedItem as string ?? AllTargets}; " +
+                        $"Udalosť: {KindFilters[Math.Max(_kindCombo.SelectedIndex, 0)].Text}";
+        ExportDialog.Run(
+            this,
+            "zswatchdog-historia",
+            "históriu detekcií",
+            (path, format) => ExportService.ExportHistory(path, format, entries, filter));
     }
 
     private void ConfirmAndClear()

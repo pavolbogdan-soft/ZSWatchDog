@@ -1,4 +1,5 @@
 using ZSWatchDog.Models;
+using ZSWatchDog.Services;
 
 namespace ZSWatchDog.UI;
 
@@ -14,6 +15,9 @@ internal sealed class TargetsOverviewForm : Form
     private readonly ListViewGroup _throughGroup = new("through", "Cez Zscaler tunel");
     private readonly ListViewGroup _outsideGroup = new("outside", "Mimo tunela");
     private readonly ListViewGroup _undeterminedGroup = new("undetermined", "Neurčené");
+    private ZscalerDetectionResult? _status;
+    private TargetsSnapshot _snapshot = TargetsSnapshot.Empty;
+    private IReadOnlyDictionary<string, TargetRouteChange> _lastChanges = new Dictionary<string, TargetRouteChange>();
 
     /// <param name="refreshRequested">Runs a new check.</param>
     /// <param name="historyRequested">Opens the detection history, filtered to the given target (or all when null).</param>
@@ -78,7 +82,10 @@ internal sealed class TargetsOverviewForm : Form
         var historyButton = new Button { Text = "História...", AutoSize = true };
         historyButton.Click += (_, _) => historyRequested(
             _listView.SelectedItems.Count == 1 ? _listView.SelectedItems[0].Text : null);
-        buttons.Controls.AddRange([closeButton, refreshButton, historyButton]);
+        var exportButton = new Button { Text = "Exportovať...", AutoSize = true };
+        toolTip.SetToolTip(exportButton, "Uloží všetky ciele z prehľadu do súboru CSV alebo JSON.");
+        exportButton.Click += (_, _) => Export();
+        buttons.Controls.AddRange([closeButton, refreshButton, historyButton, exportButton]);
 
         CancelButton = closeButton;
 
@@ -95,6 +102,9 @@ internal sealed class TargetsOverviewForm : Form
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(lastChanges);
+        _status = status;
+        _snapshot = snapshot;
+        _lastChanges = lastChanges;
 
         string zscaler = status?.Description ?? "Zisťujem stav…";
         string adapter = snapshot.ZscalerAdapter is { } name
@@ -153,6 +163,19 @@ internal sealed class TargetsOverviewForm : Form
         }
 
         base.Dispose(disposing);
+    }
+
+    private void Export()
+    {
+        // Copy now: the tracker may replace its state while the save dialog is open.
+        ZscalerDetectionResult? status = _status;
+        TargetsSnapshot snapshot = _snapshot;
+        var lastChanges = new Dictionary<string, TargetRouteChange>(_lastChanges, StringComparer.OrdinalIgnoreCase);
+        ExportDialog.Run(
+            this,
+            "zswatchdog-ciele",
+            "prehľad cieľov",
+            (path, format) => ExportService.ExportTargets(path, format, status, snapshot, lastChanges));
     }
 
     private ListViewGroup GroupFor(TargetRoute route) => route switch
