@@ -1,0 +1,309 @@
+using System.Diagnostics;
+using ZSWatchDog.Models;
+using ZSWatchDog.Services;
+
+namespace ZSWatchDog.UI;
+
+/// <summary>
+/// Read-only list of the detection history (newest first) with a filter by target and by event kind.
+/// Updates itself when <see cref="DetectionHistoryService.Changed"/> fires.
+/// </summary>
+internal sealed class DetectionHistoryForm : Form
+{
+    /// <summary>Rows shown at most, so a long history does not slow the window down.</summary>
+    private const int MaxShownRows = 5_000;
+
+    private const string AllTargets = "Všetky ciele";
+    private const string ZscalerOnly = "(len stav Zscaleru)";
+
+    private static readonly (string Text, DetectionHistoryKind? Kind)[] KindFilters =
+    [
+        ("Všetky udalosti", null),
+        ("Zmeny trasy", DetectionHistoryKind.RouteChange),
+        ("Nové spojenia", DetectionHistoryKind.ConnectionStarted),
+        ("Východiskový stav", DetectionHistoryKind.Baseline),
+        ("Zmeny stavu Zscaleru", DetectionHistoryKind.ZscalerStatusChange),
+    ];
+
+    private readonly DetectionHistoryService _history;
+    private readonly ComboBox _targetCombo;
+    private readonly ComboBox _kindCombo;
+    private readonly ListView _listView;
+    private readonly Label _footerLabel;
+    private readonly Label _disabledLabel;
+
+    public DetectionHistoryForm(DetectionHistoryService history, string? target = null)
+    {
+        ArgumentNullException.ThrowIfNull(history);
+        _history = history;
+
+        Text = "ZSWatchDog – história detekcií";
+        FormBorderStyle = FormBorderStyle.Sizable;
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimizeBox = true;
+        MaximizeBox = true;
+        ShowInTaskbar = true;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        ClientSize = new Size(900, 480);
+        MinimumSize = new Size(560, 300);
+        Padding = new Padding(10);
+
+        var filters = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            WrapContents = true,
+            Padding = new Padding(0, 0, 0, 8),
+        };
+        _targetCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        _kindCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+        _kindCombo.Items.AddRange(KindFilters.Select(f => (object)f.Text).ToArray());
+        _kindCombo.SelectedIndex = 0;
+        filters.Controls.AddRange(
+        [
+            CreateLabel("Cieľ:"),
+            _targetCombo,
+            CreateLabel("Udalosť:"),
+            _kindCombo,
+        ]);
+
+        _disabledLabel = new Label
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText,
+            Padding = new Padding(0, 0, 0, 6),
+            Text = "História je vypnutá (Nastavenia → Uchovať históriu detekcií = 0 dní). Nové udalosti sa nezaznamenávajú.",
+        };
+
+        _listView = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = true,
+            HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            MultiSelect = true,
+        };
+        _listView.Columns.Add("Čas", 140);
+        _listView.Columns.Add("Cieľ", 180);
+        _listView.Columns.Add("Udalosť", 150);
+        _listView.Columns.Add("Trasa", 200);
+        _listView.Columns.Add("Spojenia", 70, HorizontalAlignment.Right);
+        _listView.Columns.Add("Zscaler", 130);
+
+        var bottom = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            ColumnCount = 2,
+            Padding = new Padding(0, 8, 0, 0),
+        };
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _footerLabel = new Label { AutoSize = true, Anchor = AnchorStyles.Left, AutoEllipsis = true };
+        var buttons = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.RightToLeft,
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Margin = Padding.Empty,
+        };
+        var closeButton = new Button { Text = "Zavrieť", AutoSize = true, DialogResult = DialogResult.Cancel };
+        closeButton.Click += (_, _) => Close();
+        var clearButton = new Button { Text = "Vymazať históriu...", AutoSize = true };
+        clearButton.Click += (_, _) => ConfirmAndClear();
+        var folderButton = new Button { Text = "Otvoriť priečinok", AutoSize = true };
+        folderButton.Click += (_, _) => OpenFolder();
+        buttons.Controls.AddRange([closeButton, clearButton, folderButton]);
+        bottom.Controls.Add(_footerLabel, 0, 0);
+        bottom.Controls.Add(buttons, 1, 0);
+
+        CancelButton = closeButton;
+
+        Controls.Add(_listView);
+        Controls.Add(bottom);
+        Controls.Add(_disabledLabel);
+        Controls.Add(filters);
+
+        RefreshTargets(target);
+        _targetCombo.SelectedIndexChanged += (_, _) => RefreshList();
+        _kindCombo.SelectedIndexChanged += (_, _) => RefreshList();
+        _history.Changed += OnHistoryChanged;
+        RefreshList();
+    }
+
+    /// <summary>Selects a target in the filter (e.g. when opened again from the overview).</summary>
+    public void SelectTarget(string? target)
+    {
+        RefreshTargets(target);
+        RefreshList();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _history.Changed -= OnHistoryChanged;
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void OnHistoryChanged(object? sender, EventArgs e)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        RefreshTargets(_targetCombo.SelectedItem as string);
+        RefreshList();
+    }
+
+    /// <summary>Fills the target filter with every target in the history and keeps (or sets) the selection.</summary>
+    private void RefreshTargets(string? select)
+    {
+        List<string> targets = _history.Entries
+            .Where(e => e.Target is not null)
+            .Select(e => e.Target!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (select is not null && select != AllTargets && select != ZscalerOnly &&
+            !targets.Contains(select, StringComparer.OrdinalIgnoreCase))
+        {
+            targets.Add(select);
+            targets.Sort(StringComparer.OrdinalIgnoreCase);
+        }
+
+        List<object> items = [AllTargets, ZscalerOnly, .. targets];
+        bool same = _targetCombo.Items.Count == items.Count &&
+                    items.Select((item, i) => Equals(_targetCombo.Items[i], item)).All(x => x);
+        if (!same)
+        {
+            _targetCombo.BeginUpdate();
+            _targetCombo.Items.Clear();
+            _targetCombo.Items.AddRange(items.ToArray());
+            _targetCombo.EndUpdate();
+        }
+
+        int index = select is null
+            ? 0
+            : items.FindIndex(i => string.Equals((string)i, select, StringComparison.OrdinalIgnoreCase));
+        _targetCombo.SelectedIndex = Math.Max(index, 0);
+    }
+
+    private void RefreshList()
+    {
+        string target = _targetCombo.SelectedItem as string ?? AllTargets;
+        DetectionHistoryKind? kind = KindFilters[Math.Max(_kindCombo.SelectedIndex, 0)].Kind;
+
+        IEnumerable<DetectionHistoryEntry> query = _history.Entries;
+        if (target == ZscalerOnly)
+        {
+            query = query.Where(e => e.Kind == DetectionHistoryKind.ZscalerStatusChange);
+        }
+        else if (target != AllTargets)
+        {
+            query = query.Where(e => string.Equals(e.Target, target, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (kind is { } k)
+        {
+            query = query.Where(e => e.Kind == k);
+        }
+
+        List<DetectionHistoryEntry> matching = query.ToList();
+
+        _listView.BeginUpdate();
+        try
+        {
+            _listView.Items.Clear();
+            for (int i = matching.Count - 1; i >= 0 && matching.Count - i <= MaxShownRows; i--)
+            {
+                _listView.Items.Add(CreateItem(matching[i]));
+            }
+        }
+        finally
+        {
+            _listView.EndUpdate();
+        }
+
+        _disabledLabel.Visible = !_history.Enabled;
+        string shown = matching.Count > MaxShownRows
+            ? $"Zobrazených posledných {MaxShownRows} z {matching.Count} záznamov"
+            : $"Záznamov: {matching.Count}";
+        _footerLabel.Text = $"{shown} (spolu {_history.Entries.Count}). Súbor: {_history.HistoryFilePath}";
+    }
+
+    private static ListViewItem CreateItem(DetectionHistoryEntry entry)
+    {
+        var item = new ListViewItem(entry.At.ToString("yyyy-MM-dd HH:mm:ss"));
+        item.SubItems.Add(entry.Target ?? "Zscaler");
+        item.SubItems.Add(entry.EventText);
+        item.SubItems.Add(entry.RouteText);
+        item.SubItems.Add(entry.Kind == DetectionHistoryKind.ZscalerStatusChange ? "" : entry.ConnectionCount.ToString());
+        item.SubItems.Add(entry.ZscalerText);
+
+        // Highlight what went through the tunnel, the case the app warns about.
+        if (entry.Route == TargetRoute.ThroughTunnel ||
+            (entry.Kind == DetectionHistoryKind.ZscalerStatusChange && entry.Zscaler == ZscalerStatus.Red))
+        {
+            item.ForeColor = Color.Firebrick;
+        }
+        else if (entry.Kind == DetectionHistoryKind.Baseline && entry.ConnectionCount == 0)
+        {
+            item.ForeColor = SystemColors.GrayText;
+        }
+
+        return item;
+    }
+
+    private void ConfirmAndClear()
+    {
+        DialogResult answer = MessageBox.Show(
+            this,
+            "Naozaj chcete vymazať celú históriu detekcií?",
+            Text,
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2);
+        if (answer == DialogResult.Yes && !_history.Clear())
+        {
+            MessageBox.Show(
+                this,
+                $"Súbor histórie sa nepodarilo zmazať:{Environment.NewLine}{_history.HistoryFilePath}",
+                Text,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+    }
+
+    private void OpenFolder()
+    {
+        try
+        {
+            string path = _history.HistoryFilePath;
+            string directory = Path.GetDirectoryName(path)!;
+            Directory.CreateDirectory(directory);
+            var startInfo = File.Exists(path)
+                ? new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+                : new ProcessStartInfo("explorer.exe", $"\"{directory}\"");
+            startInfo.UseShellExecute = true;
+            Process.Start(startInfo)?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"ZSWatchDog: failed to open history folder: {ex}");
+        }
+    }
+
+    private static Label CreateLabel(string text) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Margin = new Padding(3, 7, 3, 3),
+    };
+}

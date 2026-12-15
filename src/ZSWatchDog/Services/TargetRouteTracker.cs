@@ -17,9 +17,13 @@ internal sealed class TargetRouteTracker
     private readonly Dictionary<string, TargetRoute> _confirmed = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (TargetRoute Route, int Seen)> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TargetRouteChange> _lastChanges = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<TargetObservation> _lastBaselines = [];
 
     /// <summary>Most recent confirmed change per target (only targets that changed since start).</summary>
     public IReadOnlyDictionary<string, TargetRouteChange> LastChanges => _lastChanges;
+
+    /// <summary>Targets whose baseline was set by the last <see cref="Update"/> (first seen since start or re-added).</summary>
+    public IReadOnlyList<TargetObservation> LastBaselines => _lastBaselines;
 
     /// <summary>Feeds a new snapshot and returns the route changes it confirmed.</summary>
     public IReadOnlyList<TargetRouteChange> Update(TargetsSnapshot snapshot)
@@ -28,6 +32,7 @@ internal sealed class TargetRouteTracker
 
         var changes = new List<TargetRouteChange>();
         var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _lastBaselines.Clear();
 
         foreach (TargetObservation target in snapshot.Targets)
         {
@@ -36,6 +41,7 @@ internal sealed class TargetRouteTracker
             if (!_confirmed.TryGetValue(target.Target, out TargetRoute previous))
             {
                 _confirmed[target.Target] = target.Route;
+                _lastBaselines.Add(target);
                 continue;
             }
 
