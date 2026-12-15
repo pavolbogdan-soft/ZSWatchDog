@@ -193,6 +193,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             _overviewForm.UpdateSnapshot(result, snapshot, _routeTracker.LastChanges);
         }
+
+        // The settings dialog is modal, but the timer keeps ticking, so its state list stays live.
+        if (_settingsForm is { IsDisposed: false })
+        {
+            _settingsForm.UpdateTargetStates(snapshot);
+        }
     }
 
     /// <summary>One-line summary of the target classification, used in the tray menu and the overview.</summary>
@@ -449,7 +455,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        using var form = new SettingsForm(_config, _startupService.IsEnabled());
+        using var form = new SettingsForm(_config, _startupService.IsEnabled(), _routeTracker);
+        form.UpdateTargetStates(_lastSnapshot);
         _settingsForm = form;
         try
         {

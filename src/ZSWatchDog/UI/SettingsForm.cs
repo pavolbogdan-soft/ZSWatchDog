@@ -1,11 +1,25 @@
 using ZSWatchDog.Models;
+using ZSWatchDog.Services;
 
 namespace ZSWatchDog.UI;
 
-/// <summary>Settings dialog: watched domains/IPs, check interval, notifications and autostart.</summary>
+/// <summary>
+/// Settings dialog: watched domains/IPs with their current route (through tunnel / outside / unknown),
+/// check interval, notifications and autostart.
+/// </summary>
 internal sealed class SettingsForm : Form
 {
+    /// <summary>Delay after the last keystroke before the state list follows the edited targets.</summary>
+    private const int TargetEditDebounceMilliseconds = 400;
+
+    private readonly System.ComponentModel.Container components = new();
     private readonly TextBox _targetsTextBox;
+    private readonly Label _statesLabel;
+    private readonly ListView _statesListView;
+    private readonly System.Windows.Forms.Timer _editDebounceTimer;
+    private readonly TargetRouteTracker _routeTracker;
+    private readonly HashSet<string> _savedTargets;
+    private TargetsSnapshot _snapshot = TargetsSnapshot.Empty;
     private readonly NumericUpDown _intervalUpDown;
     private readonly CheckBox _notificationsCheckBox;
     private readonly CheckBox _routeChangesCheckBox;
@@ -15,10 +29,19 @@ internal sealed class SettingsForm : Form
     private readonly AppConfig _original;
     private readonly Font _monospaceFont = new(FontFamily.GenericMonospace, 9.5F);
 
-    public SettingsForm(AppConfig config, bool startWithWindows)
+    /// <param name="config">Current configuration.</param>
+    /// <param name="startWithWindows">Whether autostart is currently enabled.</param>
+    /// <param name="routeTracker">Source of the confirmed route of every watched target (read on the UI thread).</param>
+    public SettingsForm(AppConfig config, bool startWithWindows, TargetRouteTracker routeTracker)
     {
         ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(routeTracker);
         _original = config.Clone();
+        _routeTracker = routeTracker;
+        _savedTargets = config.WatchedTargets
+            .Select(ZscalerDetectorService.NormalizeTarget)
+            .Where(t => t.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         Text = "ZSWatchDog – nastavenia";
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -28,20 +51,22 @@ internal sealed class SettingsForm : Form
         ShowInTaskbar = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
-        ClientSize = new Size(460, 540);
-        MinimumSize = new Size(400, 450);
+        ClientSize = new Size(620, 680);
+        MinimumSize = new Size(480, 560);
         Padding = new Padding(10);
 
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 9,
+            RowCount = 11,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // targets label
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));  // targets box
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 45F));   // targets box
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // states label
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 55F));   // states list
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // interval
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // notifications
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // route changes
@@ -72,7 +97,44 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(_targetsTextBox, 0, 1);
         layout.SetColumnSpan(_targetsTextBox, 2);
 
-        layout.Controls.Add(CreateRowLabel("Interval kontroly (sekundy):"), 0, 2);
+        _statesLabel = new Label
+        {
+            AutoSize = true,
+            Margin = new Padding(3, 10, 3, 6),
+        };
+        layout.Controls.Add(_statesLabel, 0, 2);
+        layout.SetColumnSpan(_statesLabel, 2);
+
+        _statesListView = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = true,
+            HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            MultiSelect = false,
+            ShowItemToolTips = true,
+        };
+        _statesListView.Columns.Add("Cieľ", 170);
+        _statesListView.Columns.Add("Aktuálny stav", 180);
+        _statesListView.Columns.Add("Spojenia", 65, HorizontalAlignment.Right);
+        _statesListView.Columns.Add("Posledná zmena trasy", 170);
+        layout.Controls.Add(_statesListView, 0, 3);
+        layout.SetColumnSpan(_statesListView, 2);
+
+        _editDebounceTimer = new System.Windows.Forms.Timer(components) { Interval = TargetEditDebounceMilliseconds };
+        _editDebounceTimer.Tick += (_, _) =>
+        {
+            _editDebounceTimer.Stop();
+            RefreshTargetStates();
+        };
+        _targetsTextBox.TextChanged += (_, _) =>
+        {
+            _editDebounceTimer.Stop();
+            _editDebounceTimer.Start();
+        };
+
+        layout.Controls.Add(CreateRowLabel("Interval kontroly (sekundy):"), 0, 4);
         _intervalUpDown = new NumericUpDown
         {
             Minimum = AppConfig.MinCheckIntervalSeconds,
@@ -81,7 +143,7 @@ internal sealed class SettingsForm : Form
             Width = 90,
             Anchor = AnchorStyles.Left,
         };
-        layout.Controls.Add(_intervalUpDown, 1, 2);
+        layout.Controls.Add(_intervalUpDown, 1, 4);
 
         _notificationsCheckBox = new CheckBox
         {
@@ -90,7 +152,7 @@ internal sealed class SettingsForm : Form
             AutoSize = true,
             Margin = new Padding(3, 8, 3, 3),
         };
-        layout.Controls.Add(_notificationsCheckBox, 0, 3);
+        layout.Controls.Add(_notificationsCheckBox, 0, 5);
         layout.SetColumnSpan(_notificationsCheckBox, 2);
 
         _routeChangesCheckBox = new CheckBox
@@ -100,10 +162,10 @@ internal sealed class SettingsForm : Form
             AutoSize = true,
             Margin = new Padding(23, 3, 3, 3),
         };
-        layout.Controls.Add(_routeChangesCheckBox, 0, 4);
+        layout.Controls.Add(_routeChangesCheckBox, 0, 6);
         layout.SetColumnSpan(_routeChangesCheckBox, 2);
 
-        layout.Controls.Add(CreateRowLabel("Pauza medzi upozorneniami na spojenie (minúty):"), 0, 5);
+        layout.Controls.Add(CreateRowLabel("Pauza medzi upozorneniami na spojenie (minúty):"), 0, 7);
         _cooldownUpDown = new NumericUpDown
         {
             Minimum = AppConfig.MinCooldownMinutes,
@@ -112,9 +174,9 @@ internal sealed class SettingsForm : Form
             Width = 90,
             Anchor = AnchorStyles.Left,
         };
-        layout.Controls.Add(_cooldownUpDown, 1, 5);
+        layout.Controls.Add(_cooldownUpDown, 1, 7);
 
-        layout.Controls.Add(CreateRowLabel("Uchovať históriu detekcií (dni, 0 = vypnuté):"), 0, 6);
+        layout.Controls.Add(CreateRowLabel("Uchovať históriu detekcií (dni, 0 = vypnuté):"), 0, 8);
         _historyUpDown = new NumericUpDown
         {
             Minimum = AppConfig.MinHistoryRetentionDays,
@@ -123,7 +185,7 @@ internal sealed class SettingsForm : Form
             Width = 90,
             Anchor = AnchorStyles.Left,
         };
-        layout.Controls.Add(_historyUpDown, 1, 6);
+        layout.Controls.Add(_historyUpDown, 1, 8);
 
         _startupCheckBox = new CheckBox
         {
@@ -132,7 +194,7 @@ internal sealed class SettingsForm : Form
             AutoSize = true,
             Margin = new Padding(3, 8, 3, 3),
         };
-        layout.Controls.Add(_startupCheckBox, 0, 7);
+        layout.Controls.Add(_startupCheckBox, 0, 9);
         layout.SetColumnSpan(_startupCheckBox, 2);
 
         var okButton = new Button { Text = "Uložiť", DialogResult = DialogResult.OK, AutoSize = true };
@@ -146,7 +208,7 @@ internal sealed class SettingsForm : Form
         };
         buttons.Controls.Add(cancelButton);
         buttons.Controls.Add(okButton);
-        layout.Controls.Add(buttons, 0, 8);
+        layout.Controls.Add(buttons, 0, 10);
         layout.SetColumnSpan(buttons, 2);
 
         _notificationsCheckBox.CheckedChanged += (_, _) => UpdateNotificationControls();
@@ -155,6 +217,18 @@ internal sealed class SettingsForm : Form
         AcceptButton = okButton;
         CancelButton = cancelButton;
         Controls.Add(layout);
+        RefreshTargetStates();
+    }
+
+    /// <summary>
+    /// Shows the latest check in the state list. Called by the tray context after every check
+    /// while the dialog is open; must be called on the UI thread.
+    /// </summary>
+    public void UpdateTargetStates(TargetsSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        _snapshot = snapshot;
+        RefreshTargetStates();
     }
 
     /// <summary>The edited configuration; valid after the dialog returns <see cref="DialogResult.OK"/>.</summary>
@@ -184,9 +258,87 @@ internal sealed class SettingsForm : Form
         base.Dispose(disposing);
         if (disposing)
         {
+            components.Dispose();
             _monospaceFont.Dispose();
         }
     }
+
+    /// <summary>
+    /// Rebuilds the state list from the targets currently typed in the text box, in their order,
+    /// so a target that was just added (not saved or not checked yet) shows up as unknown.
+    /// </summary>
+    private void RefreshTargetStates()
+    {
+        string time = _snapshot.TakenAt == DateTime.MinValue ? "–" : _snapshot.TakenAt.ToString("HH:mm:ss");
+        _statesLabel.Text =
+            $"Aktuálny stav cieľov (posledná kontrola {time}; zmena trasy platí po {TargetRouteTracker.ConfirmationChecks} kontrolách):";
+
+        List<string> targets = _targetsTextBox.Lines
+            .Select(ZscalerDetectorService.NormalizeTarget)
+            .Where(t => t.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        string? selected = _statesListView.SelectedItems.Count == 1 ? _statesListView.SelectedItems[0].Text : null;
+
+        _statesListView.BeginUpdate();
+        try
+        {
+            _statesListView.Items.Clear();
+            foreach (string target in targets)
+            {
+                _statesListView.Items.Add(CreateStateItem(target, selected));
+            }
+        }
+        finally
+        {
+            _statesListView.EndUpdate();
+        }
+    }
+
+    private ListViewItem CreateStateItem(string target, string? selected)
+    {
+        TargetRouteState? state = _routeTracker.GetState(target);
+        TargetObservation? observation = _snapshot.Targets
+            .FirstOrDefault(t => string.Equals(t.Target, target, StringComparison.OrdinalIgnoreCase));
+
+        var item = new ListViewItem(target)
+        {
+            Selected = string.Equals(target, selected, StringComparison.OrdinalIgnoreCase),
+        };
+
+        if (state is null)
+        {
+            bool saved = _savedTargets.Contains(target);
+            item.SubItems.Add(saved ? "neznámy (čaká na kontrolu)" : "neznámy (nový, po uložení)");
+            item.SubItems.Add("–");
+            item.SubItems.Add("–");
+            item.ToolTipText = saved
+                ? "Cieľ ešte nebol skontrolovaný; stav sa zobrazí po najbližšej kontrole."
+                : "Cieľ ešte nie je uložený; skontroluje sa po kliknutí na Uložiť.";
+            item.ForeColor = SystemColors.GrayText;
+            return item;
+        }
+
+        string stateText = state.Pending is { } pending
+            ? $"{state.Confirmed.ToDisplayText()} (overuje sa: {pending.ToDisplayText()})"
+            : state.Confirmed.ToDisplayText();
+        item.SubItems.Add(stateText);
+        item.SubItems.Add(observation?.ConnectionCount.ToString() ?? "–");
+        item.SubItems.Add(_routeTracker.LastChanges.TryGetValue(target, out TargetRouteChange? change)
+            ? $"{change.At:HH:mm:ss} {change.Transition}"
+            : "–");
+        item.ToolTipText = observation?.Note ?? string.Empty;
+        item.ForeColor = ColorFor(state.Confirmed);
+        return item;
+    }
+
+    /// <summary>Through tunnel is red as in the history window; outside is green; undetermined is orange.</summary>
+    private static Color ColorFor(TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => Color.Firebrick,
+        TargetRoute.OutsideTunnel => Color.ForestGreen,
+        _ => Color.DarkOrange,
+    };
 
     private void UpdateNotificationControls()
     {
