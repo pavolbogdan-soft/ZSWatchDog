@@ -9,6 +9,8 @@ public sealed class AppConfig
     public const int MaxCheckIntervalSeconds = 3600;
     public const int MinCooldownMinutes = 0;
     public const int MaxCooldownMinutes = 1440;
+    public const int MinHistoryRetentionDays = 0;
+    public const int MaxHistoryRetentionDays = 365;
 
     /// <summary>How often the Zscaler state is evaluated.</summary>
     public int CheckIntervalSeconds { get; set; } = 3;
@@ -25,6 +27,12 @@ public sealed class AppConfig
     /// <summary>Minimum delay between two "active connection" balloon notifications.</summary>
     public int NotificationCooldownMinutes { get; set; } = 5;
 
+    /// <summary>
+    /// How many days the detection history (%AppData%\ZSWatchDog\history.jsonl) is kept.
+    /// 0 turns the history off (nothing is recorded, existing entries stay until cleared).
+    /// </summary>
+    public int HistoryRetentionDays { get; set; } = 30;
+
     /// <summary>Domains, subdomains or IPv4/IPv6 addresses to watch for active TCP connections.</summary>
     public List<string> WatchedTargets { get; set; } =
     [
@@ -39,6 +47,7 @@ public sealed class AppConfig
     {
         CheckIntervalSeconds = Math.Clamp(CheckIntervalSeconds, MinCheckIntervalSeconds, MaxCheckIntervalSeconds);
         NotificationCooldownMinutes = Math.Clamp(NotificationCooldownMinutes, MinCooldownMinutes, MaxCooldownMinutes);
+        HistoryRetentionDays = Math.Clamp(HistoryRetentionDays, MinHistoryRetentionDays, MaxHistoryRetentionDays);
         WatchedTargets = (WatchedTargets ?? [])
             .Where(t => !string.IsNullOrWhiteSpace(t))
             .Select(t => t.Trim())
@@ -52,6 +61,7 @@ public sealed class AppConfig
         ShowNotifications = ShowNotifications,
         NotifyRouteChanges = NotifyRouteChanges,
         NotificationCooldownMinutes = NotificationCooldownMinutes,
+        HistoryRetentionDays = HistoryRetentionDays,
         WatchedTargets = [.. WatchedTargets],
     };
 }

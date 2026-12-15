@@ -8,15 +8,19 @@ namespace ZSWatchDog.UI;
 /// </summary>
 internal sealed class TargetsOverviewForm : Form
 {
+    private readonly System.ComponentModel.Container components = new();
     private readonly Label _headerLabel;
     private readonly ListView _listView;
     private readonly ListViewGroup _throughGroup = new("through", "Cez Zscaler tunel");
     private readonly ListViewGroup _outsideGroup = new("outside", "Mimo tunela");
     private readonly ListViewGroup _undeterminedGroup = new("undetermined", "Neurčené");
 
-    public TargetsOverviewForm(Action refreshRequested)
+    /// <param name="refreshRequested">Runs a new check.</param>
+    /// <param name="historyRequested">Opens the detection history, filtered to the given target (or all when null).</param>
+    public TargetsOverviewForm(Action refreshRequested, Action<string?> historyRequested)
     {
         ArgumentNullException.ThrowIfNull(refreshRequested);
+        ArgumentNullException.ThrowIfNull(historyRequested);
 
         Text = "ZSWatchDog – prehľad cieľov";
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -49,6 +53,8 @@ internal sealed class TargetsOverviewForm : Form
             ShowGroups = true,
             ShowItemToolTips = true,
         };
+        var toolTip = new ToolTip(components);
+        toolTip.SetToolTip(_listView, "Dvojklik na cieľ otvorí jeho históriu detekcií.");
         _listView.Columns.Add("Cieľ", 170);
         _listView.Columns.Add("Spojenia", 70, HorizontalAlignment.Right);
         _listView.Columns.Add("Adaptér", 150);
@@ -56,6 +62,7 @@ internal sealed class TargetsOverviewForm : Form
         _listView.Columns.Add("Posledná zmena trasy", 210);
         _listView.Columns.Add("Poznámka", 300);
         _listView.Groups.AddRange([_throughGroup, _outsideGroup, _undeterminedGroup]);
+        _listView.ItemActivate += (_, _) => historyRequested(_listView.FocusedItem?.Text);
 
         var buttons = new FlowLayoutPanel
         {
@@ -68,7 +75,10 @@ internal sealed class TargetsOverviewForm : Form
         closeButton.Click += (_, _) => Close();
         var refreshButton = new Button { Text = "Obnoviť", AutoSize = true };
         refreshButton.Click += (_, _) => refreshRequested();
-        buttons.Controls.AddRange([closeButton, refreshButton]);
+        var historyButton = new Button { Text = "História...", AutoSize = true };
+        historyButton.Click += (_, _) => historyRequested(
+            _listView.SelectedItems.Count == 1 ? _listView.SelectedItems[0].Text : null);
+        buttons.Controls.AddRange([closeButton, refreshButton, historyButton]);
 
         CancelButton = closeButton;
 
@@ -133,6 +143,16 @@ internal sealed class TargetsOverviewForm : Form
         {
             _listView.EndUpdate();
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            components.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 
     private ListViewGroup GroupFor(TargetRoute route) => route switch

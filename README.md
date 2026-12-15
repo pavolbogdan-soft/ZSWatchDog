@@ -31,11 +31,29 @@ Keď sledovaný cieľ prejde do inej skupiny (napr. *mimo tunela → cez tunel* 
 - ak cieľ prešiel do tunela alebo do *neurčené* a Zscaler beží, kliknutie ponúkne Kill Switch; inak (napr. všetko *mimo tunela*) otvorí Prehľad cieľov,
 - dajú sa vypnúť v nastaveniach (*Upozorniť aj na zmenu trasy cieľa*, `NotifyRouteChanges`).
 
+### História detekcií
+
+Aplikácia si lokálne ukladá históriu udalostí s časovou značkou, takže sa dá spätne zistiť, kedy a ktorý cieľ išiel cez tunel, mimo tunela alebo bol neurčený. Zaznamenáva sa:
+
+| Udalosť | Kedy |
+|---|---|
+| **východiskový stav** | prvé zaradenie cieľa po štarte aplikácie alebo po jeho pridaní do zoznamu |
+| **zmena trasy** | potvrdená zmena skupiny (rovnaké pravidlo ako pri upozornení, 2 kontroly) |
+| **nové spojenie** | cieľ získal aktívne TCP spojenie (predtým žiadne); rovnaký cieľ s rovnakou trasou najviac raz za 5 minút |
+| **zmena stavu Zscaleru** | zmena semafora (zelená / žltá / červená) |
+
+Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Ukladajú sa len udalosti, nie každá kontrola, takže súbor ostáva malý.
+
+- História je v `%AppData%\ZSWatchDog\history.jsonl` (jeden JSON záznam na riadok), nikam sa neposiela.
+- Uchováva sa podľa nastavenia *Uchovať históriu detekcií* (`HistoryRetentionDays`, predvolene 30 dní, max. 365, `0` = vypnuté); najviac 20 000 záznamov.
+- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti; riadky, kde cieľ išiel cez tunel, sú červené. Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
+
 ## Kontextové menu
 
 - aktuálny stav (len na čítanie)
 - súhrn cieľov: cez tunel / mimo / neurčené (len na čítanie)
 - **Prehľad cieľov (cez tunel / mimo)...**
+- **História detekcií...**
 - **Ukončiť Zscaler (Kill Switch)**
 - **Nastavenia a zoznam domén...**
 - **Spustiť po štarte Windows** (`HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`)
@@ -51,6 +69,7 @@ Keď sledovaný cieľ prejde do inej skupiny (napr. *mimo tunela → cez tunel* 
   "ShowNotifications": true,
   "NotifyRouteChanges": true,
   "NotificationCooldownMinutes": 5,
+  "HistoryRetentionDays": 30,
   "WatchedTargets": [ "github.com", "chatgpt.com", "gemini.google.com", "192.168.1.1" ]
 }
 ```

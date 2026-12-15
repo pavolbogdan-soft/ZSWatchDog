@@ -18,6 +18,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly StartupService _startupService = new();
     private readonly ZscalerDetectorService _detector = new();
     private readonly TargetRouteTracker _routeTracker = new();
+    private readonly DetectionHistoryService _history;
 
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
@@ -36,6 +37,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _disposed;
     private SettingsForm? _settingsForm;
     private TargetsOverviewForm? _overviewForm;
+    private DetectionHistoryForm? _historyForm;
     private ZscalerDetectionResult? _lastResult;
     private TargetsSnapshot _lastSnapshot = TargetsSnapshot.Empty;
     private BalloonAction _balloonAction = BalloonAction.None;
@@ -51,10 +53,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
     public TrayApplicationContext()
     {
         _config = _configService.Load();
+        _history = new DetectionHistoryService(_configService.ConfigDirectory, _config.HistoryRetentionDays);
 
         _statusItem = new ToolStripMenuItem("Zisťujem stav…") { Enabled = false };
         _targetsSummaryItem = new ToolStripMenuItem("Ciele: zisťujem…") { Enabled = false };
         var overviewItem = new ToolStripMenuItem("Prehľad cieľov (cez tunel / mimo)...", null, (_, _) => ShowOverview());
+        var historyItem = new ToolStripMenuItem("História detekcií...", null, (_, _) => ShowHistory(null));
         _killItem = new ToolStripMenuItem("Ukončiť Zscaler (Kill Switch)", null, (_, _) => ConfirmAndKillZscaler());
         var settingsItem = new ToolStripMenuItem("Nastavenia a zoznam domén...", null, (_, _) => ShowSettings());
         _startupItem = new ToolStripMenuItem("Spustiť po štarte Windows", null, (_, _) => ToggleStartup());
@@ -66,6 +70,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _statusItem,
             _targetsSummaryItem,
             overviewItem,
+            historyItem,
             new ToolStripSeparator(),
             _killItem,
             settingsItem,
@@ -131,6 +136,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             IReadOnlyList<string> hits = result.Status != ZscalerStatus.Green ? snapshot.ActiveNotOutside() : [];
 
             IReadOnlyList<TargetRouteChange> changes = _routeTracker.Update(snapshot);
+            RecordHistory(result, snapshot, changes);
 
             _lastResult = result;
             _lastSnapshot = snapshot;
@@ -148,6 +154,19 @@ internal sealed class TrayApplicationContext : ApplicationContext
         finally
         {
             _checkInProgress = false;
+        }
+    }
+
+    /// <summary>Stores the events of this check; a history failure must not break the check itself.</summary>
+    private void RecordHistory(ZscalerDetectionResult result, TargetsSnapshot snapshot, IReadOnlyList<TargetRouteChange> changes)
+    {
+        try
+        {
+            _history.Record(result, snapshot, _routeTracker.LastBaselines, changes);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"ZSWatchDog: history recording failed: {ex}");
         }
     }
 
@@ -200,7 +219,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        var form = new TargetsOverviewForm(() => _ = RunCheckAsync());
+        var form = new TargetsOverviewForm(() => _ = RunCheckAsync(), ShowHistory);
         form.FormClosed += (_, _) =>
         {
             if (ReferenceEquals(_overviewForm, form))
@@ -215,6 +234,36 @@ internal sealed class TrayApplicationContext : ApplicationContext
         form.Show();
         form.Activate();
         _ = RunCheckAsync();
+    }
+
+    /// <summary>Opens (or brings to front) the detection history, optionally filtered to one target.</summary>
+    private void ShowHistory(string? target)
+    {
+        if (_historyForm is { IsDisposed: false })
+        {
+            if (target is not null)
+            {
+                _historyForm.SelectTarget(target);
+            }
+
+            _historyForm.WindowState = FormWindowState.Normal;
+            _historyForm.Activate();
+            return;
+        }
+
+        var form = new DetectionHistoryForm(_history, target);
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_historyForm, form))
+            {
+                _historyForm = null;
+            }
+
+            form.Dispose();
+        };
+        _historyForm = form;
+        form.Show();
+        form.Activate();
     }
 
     /// <summary>Replaces the tray icon only when the state changes and frees the previous HICON.</summary>
@@ -420,6 +469,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
 
             _config = newConfig;
+            _history.SetRetentionDays(newConfig.HistoryRetentionDays);
             _timer.Interval = IntervalMilliseconds(newConfig);
 
             if (form.StartWithWindows != _startupService.IsEnabled())
@@ -455,6 +505,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         _timer.Stop();
         _overviewForm?.Close();
+        _historyForm?.Close();
         _notifyIcon.Visible = false;
         ExitThread();
     }
@@ -475,6 +526,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _menu.Dispose();
             _overviewForm?.Dispose();
             _overviewForm = null;
+            _historyForm?.Dispose();
+            _historyForm = null;
             _currentIcon?.Dispose();
             _currentIcon = null;
         }

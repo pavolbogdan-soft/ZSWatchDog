@@ -10,6 +10,7 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _notificationsCheckBox;
     private readonly CheckBox _routeChangesCheckBox;
     private readonly NumericUpDown _cooldownUpDown;
+    private readonly NumericUpDown _historyUpDown;
     private readonly CheckBox _startupCheckBox;
     private readonly AppConfig _original;
     private readonly Font _monospaceFont = new(FontFamily.GenericMonospace, 9.5F);
@@ -27,7 +28,7 @@ internal sealed class SettingsForm : Form
         ShowInTaskbar = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
-        ClientSize = new Size(460, 510);
+        ClientSize = new Size(460, 540);
         MinimumSize = new Size(400, 450);
         Padding = new Padding(10);
 
@@ -35,7 +36,7 @@ internal sealed class SettingsForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 8,
+            RowCount = 9,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -45,6 +46,7 @@ internal sealed class SettingsForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // notifications
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // route changes
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // cooldown
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // history retention
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // startup
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // buttons
 
@@ -112,6 +114,17 @@ internal sealed class SettingsForm : Form
         };
         layout.Controls.Add(_cooldownUpDown, 1, 5);
 
+        layout.Controls.Add(CreateRowLabel("Uchovať históriu detekcií (dni, 0 = vypnuté):"), 0, 6);
+        _historyUpDown = new NumericUpDown
+        {
+            Minimum = AppConfig.MinHistoryRetentionDays,
+            Maximum = AppConfig.MaxHistoryRetentionDays,
+            Value = Math.Clamp(config.HistoryRetentionDays, AppConfig.MinHistoryRetentionDays, AppConfig.MaxHistoryRetentionDays),
+            Width = 90,
+            Anchor = AnchorStyles.Left,
+        };
+        layout.Controls.Add(_historyUpDown, 1, 6);
+
         _startupCheckBox = new CheckBox
         {
             Text = "Spustiť po štarte Windows",
@@ -119,7 +132,7 @@ internal sealed class SettingsForm : Form
             AutoSize = true,
             Margin = new Padding(3, 8, 3, 3),
         };
-        layout.Controls.Add(_startupCheckBox, 0, 6);
+        layout.Controls.Add(_startupCheckBox, 0, 7);
         layout.SetColumnSpan(_startupCheckBox, 2);
 
         var okButton = new Button { Text = "Uložiť", DialogResult = DialogResult.OK, AutoSize = true };
@@ -133,7 +146,7 @@ internal sealed class SettingsForm : Form
         };
         buttons.Controls.Add(cancelButton);
         buttons.Controls.Add(okButton);
-        layout.Controls.Add(buttons, 0, 7);
+        layout.Controls.Add(buttons, 0, 8);
         layout.SetColumnSpan(buttons, 2);
 
         _notificationsCheckBox.CheckedChanged += (_, _) => UpdateNotificationControls();
@@ -154,6 +167,7 @@ internal sealed class SettingsForm : Form
             result.ShowNotifications = _notificationsCheckBox.Checked;
             result.NotifyRouteChanges = _routeChangesCheckBox.Checked;
             result.NotificationCooldownMinutes = (int)_cooldownUpDown.Value;
+            result.HistoryRetentionDays = (int)_historyUpDown.Value;
             result.WatchedTargets = _targetsTextBox.Lines
                 .Select(line => line.Trim())
                 .Where(line => line.Length > 0)
