@@ -7,6 +7,7 @@ namespace ZSWatchDog.UI;
 /// <summary>
 /// Read-only list of the detection history (newest first) with a filter by target and by event kind.
 /// The last column shows why the target got its route (entries from before v1.7.0 have none).
+/// A details panel below the list shows the whole selected entry, with the reason split into one line per part.
 /// Updates itself when <see cref="DetectionHistoryService.Changed"/> fires.
 /// </summary>
 internal sealed class DetectionHistoryForm : Form
@@ -32,6 +33,7 @@ internal sealed class DetectionHistoryForm : Form
     private readonly ListView _listView;
     private readonly Label _footerLabel;
     private readonly Label _disabledLabel;
+    private readonly TextBox _detailsBox;
     private readonly ToolTip _toolTip = new();
 
     /// <summary>All entries matching the current filter (oldest first), not capped by <see cref="MaxShownRows"/>.</summary>
@@ -50,8 +52,8 @@ internal sealed class DetectionHistoryForm : Form
         ShowInTaskbar = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
-        ClientSize = new Size(1180, 520);
-        MinimumSize = new Size(560, 300);
+        ClientSize = new Size(1180, 680);
+        MinimumSize = new Size(560, 400);
         Padding = new Padding(10);
 
         var filters = new FlowLayoutPanel
@@ -99,6 +101,35 @@ internal sealed class DetectionHistoryForm : Form
         _listView.Columns.Add("Zscaler", 130);
         _listView.Columns.Add("Dôvod", 400);
         _listView.ShowItemToolTips = true;
+        _listView.SelectedIndexChanged += (_, _) => ShowDetails();
+
+        _detailsBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            WordWrap = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = SystemColors.Window,
+            Font = new Font(FontFamily.GenericMonospace, 9F),
+        };
+        var detailsGroup = new GroupBox
+        {
+            Text = "Detail záznamu",
+            Dock = DockStyle.Fill,
+            Padding = new Padding(6),
+        };
+        detailsGroup.Controls.Add(_detailsBox);
+
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            Orientation = Orientation.Horizontal,
+            FixedPanel = FixedPanel.Panel2,
+            Panel1MinSize = 100,
+        };
+        split.Panel1.Controls.Add(_listView);
+        split.Panel2.Controls.Add(detailsGroup);
 
         var bottom = new TableLayoutPanel
         {
@@ -133,7 +164,7 @@ internal sealed class DetectionHistoryForm : Form
 
         CancelButton = closeButton;
 
-        Controls.Add(_listView);
+        Controls.Add(split);
         Controls.Add(bottom);
         Controls.Add(_disabledLabel);
         Controls.Add(filters);
@@ -143,6 +174,13 @@ internal sealed class DetectionHistoryForm : Form
         _kindCombo.SelectedIndexChanged += (_, _) => RefreshList();
         _history.Changed += OnHistoryChanged;
         RefreshList();
+
+        // The splitter can only be placed once the container has its final size.
+        Load += (_, _) =>
+        {
+            split.Panel2MinSize = 90;
+            split.SplitterDistance = Math.Max(split.Panel1MinSize, split.Height - 190);
+        };
     }
 
     /// <summary>Selects a target in the filter (e.g. when opened again from the overview).</summary>
@@ -158,6 +196,7 @@ internal sealed class DetectionHistoryForm : Form
         {
             _history.Changed -= OnHistoryChanged;
             _toolTip.Dispose();
+            _detailsBox.Font.Dispose();
         }
 
         base.Dispose(disposing);
@@ -230,19 +269,35 @@ internal sealed class DetectionHistoryForm : Form
         List<DetectionHistoryEntry> matching = query.ToList();
         _matching = matching;
 
+        // The list is rebuilt after every new history event; keep the selected entries selected.
+        var selected = _listView.SelectedItems.Cast<ListViewItem>()
+            .Select(i => (DetectionHistoryEntry)i.Tag!)
+            .ToHashSet();
+        var focused = _listView.FocusedItem?.Tag as DetectionHistoryEntry;
         _listView.BeginUpdate();
         try
         {
             _listView.Items.Clear();
             for (int i = matching.Count - 1; i >= 0 && matching.Count - i <= MaxShownRows; i--)
             {
-                _listView.Items.Add(CreateItem(matching[i]));
+                ListViewItem item = _listView.Items.Add(CreateItem(matching[i]));
+                if (selected.Contains(matching[i]))
+                {
+                    item.Selected = true;
+                }
+
+                if (focused is not null && matching[i] == focused)
+                {
+                    item.Focused = true;
+                }
             }
         }
         finally
         {
             _listView.EndUpdate();
         }
+
+        ShowDetails();
 
         _disabledLabel.Visible = !_history.Enabled;
         string shown = matching.Count > MaxShownRows
@@ -253,7 +308,7 @@ internal sealed class DetectionHistoryForm : Form
 
     private static ListViewItem CreateItem(DetectionHistoryEntry entry)
     {
-        var item = new ListViewItem(entry.At.ToString("yyyy-MM-dd HH:mm:ss"));
+        var item = new ListViewItem(entry.At.ToString("yyyy-MM-dd HH:mm:ss")) { Tag = entry };
         item.SubItems.Add(entry.Target ?? "Zscaler");
         item.SubItems.Add(entry.EventText);
         item.SubItems.Add(entry.RouteText);
@@ -279,6 +334,74 @@ internal sealed class DetectionHistoryForm : Form
 
         return item;
     }
+
+    /// <summary>Shows the focused (or first) selected entry in the details panel.</summary>
+    private void ShowDetails()
+    {
+        ListViewItem? item = _listView.FocusedItem is { Selected: true } focused
+            ? focused
+            : _listView.SelectedItems.Cast<ListViewItem>().FirstOrDefault();
+        string text = item?.Tag is DetectionHistoryEntry entry
+            ? FormatDetails(entry, _listView.SelectedItems.Count)
+            : "Kliknite na záznam v zozname a tu sa zobrazia jeho podrobnosti.";
+        if (_detailsBox.Text != text)
+        {
+            _detailsBox.Text = text;
+        }
+    }
+
+    /// <summary>All fields of one entry, one per line; the reason is split at "; " into a bulleted list.</summary>
+    internal static string FormatDetails(DetectionHistoryEntry entry, int selectedCount = 1)
+    {
+        string nl = Environment.NewLine;
+        var lines = new List<string>
+        {
+            $"{"Čas:",-12}{entry.At:yyyy-MM-dd HH:mm:ss}",
+            $"{"Cieľ:",-12}{entry.Target ?? "– (stav Zscaleru)"}",
+            $"{"Udalosť:",-12}{entry.EventText}",
+        };
+
+        if (entry.Kind == DetectionHistoryKind.ZscalerStatusChange)
+        {
+            lines.Add($"{"Zscaler:",-12}{entry.ZscalerText}");
+        }
+        else
+        {
+            lines.Add($"{"Trasa:",-12}{entry.RouteText}" +
+                      (entry.Route is { } route ? $" ({RouteMeaning(route)})" : string.Empty));
+            lines.Add($"{"Spojenia:",-12}{entry.ConnectionCount}");
+            lines.Add($"{"Zscaler:",-12}{entry.ZscalerText}");
+        }
+
+        string label = entry.Kind == DetectionHistoryKind.ZscalerStatusChange ? "Indikátory" : "Dôvod";
+        if (string.IsNullOrWhiteSpace(entry.Note))
+        {
+            lines.Add($"{label + ":",-12}– (záznam zo staršej verzie bez dôvodu)");
+        }
+        else
+        {
+            lines.Add($"{label}:");
+            lines.AddRange(entry.Note
+                .Split("; ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(part => $"  • {part}"));
+        }
+
+        if (selectedCount > 1)
+        {
+            lines.Add(string.Empty);
+            lines.Add($"(vybraných záznamov: {selectedCount}, zobrazený je ten s fokusom)");
+        }
+
+        return string.Join(nl, lines);
+    }
+
+    private static string RouteMeaning(TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => "ide cez Zscaler tunel, Zscaler ho vidí",
+        TargetRoute.OutsideTunnel => "ide priamo, mimo Zscaleru",
+        TargetRoute.Intercepted => "Zscaler spojenie na PC zachytil; či išlo do firemného cloudu, sa zistiť nedalo",
+        _ => "nedalo sa zistiť, či ide cez Zscaler",
+    };
 
     /// <summary>Exports the filtered entries, newest first like the list.</summary>
     private void Export()
