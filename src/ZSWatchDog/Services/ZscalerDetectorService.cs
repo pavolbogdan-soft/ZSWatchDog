@@ -32,6 +32,9 @@ public sealed class ZscalerDetectorService
 
     private readonly SystemProxyResolver _proxy = new();
 
+    /// <summary>At most this many subdomains of one target are resolved and matched per check.</summary>
+    private const int MaxRelatedNames = 25;
+
     /// <summary>Evaluates the current Green / Yellow / Red state.</summary>
     public ZscalerDetectionResult DetectStatus()
     {
@@ -91,6 +94,7 @@ public sealed class ZscalerDetectorService
             ? TunnelEvidence.Capture(sockets)
             : null;
         var processNames = new Dictionary<int, string>();
+        IReadOnlyList<string> cachedNames = DnsCacheNative.GetCachedNames();
 
         var observations = new List<TargetObservation>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -102,7 +106,7 @@ public sealed class ZscalerDetectorService
                 continue;
             }
 
-            observations.Add(AnalyzeTarget(host, status, hasTunnelAdapter, network, established, evidence, processNames));
+            observations.Add(AnalyzeTarget(host, status, hasTunnelAdapter, network, established, evidence, processNames, cachedNames));
         }
 
         return new TargetsSnapshot(DateTime.Now, network.ZscalerAdapter, observations);
@@ -115,17 +119,39 @@ public sealed class ZscalerDetectorService
         NetworkView network,
         List<TcpSocketRow> connections,
         TunnelEvidence? evidence,
-        Dictionary<int, string> processNames)
+        Dictionary<int, string> processNames,
+        IReadOnlyList<string> cachedNames)
     {
         HashSet<IPAddress> targetAddresses = ResolveTarget(host).Select(Canonicalize).ToHashSet();
+
+        // Browsers rarely talk to the bare domain (youtube.com -> www.youtube.com), so connections to
+        // www. and to subdomains this computer has resolved recently count for the target too.
+        List<string> relatedNames = RelatedNames(host, cachedNames);
+        var connectionAddresses = new HashSet<IPAddress>(targetAddresses);
+        var matchedNames = new List<string>();
+        foreach (string name in relatedNames)
+        {
+            IPAddress[] resolved = ResolveTarget(name);
+            if (resolved.Length > 0)
+            {
+                matchedNames.Add(name);
+                connectionAddresses.UnionWith(resolved.Select(Canonicalize));
+            }
+        }
+
         if (targetAddresses.Count == 0)
         {
-            return new TargetObservation(host, TargetRoute.Undetermined, 0, [], [], "DNS preklad zlyhal");
+            if (connectionAddresses.Count == 0)
+            {
+                return new TargetObservation(host, TargetRoute.Undetermined, 0, [], [], "DNS preklad zlyhal");
+            }
+
+            targetAddresses = connectionAddresses;
         }
 
         // ZSATunnel's own sockets (redirected copies and its outgoing connections) are evidence, not app traffic.
         var matching = connections
-            .Where(c => targetAddresses.Contains(c.Remote) &&
+            .Where(c => connectionAddresses.Contains(c.Remote) &&
                         (evidence is null || !evidence.TunnelProcessIds.Contains(c.ProcessId)))
             .ToList();
 
@@ -182,8 +208,41 @@ public sealed class ZscalerDetectorService
             (route, note) = ClassifyRoute(status, hasTunnelAdapter, paths.Count, known, throughTunnel);
         }
 
+        if (matchedNames.Count > 0)
+        {
+            basis += $"; vrátane {string.Join(", ", matchedNames.Take(5))}" +
+                     (matchedNames.Count > 5 ? $" a ďalších ({matchedNames.Count - 5})" : string.Empty);
+        }
+
         note = note.Length == 0 ? basis : $"{note}; {basis}";
         return new TargetObservation(host, route, matching.Count, adapters, addresses, note);
+    }
+
+    /// <summary>
+    /// Names whose connections also count for <paramref name="host"/>: <c>www.</c> plus its subdomains found in
+    /// the Windows DNS cache. None for IP addresses.
+    /// </summary>
+    internal static List<string> RelatedNames(string host, IReadOnlyList<string> cachedNames)
+    {
+        if (IPAddress.TryParse(host, out _))
+        {
+            return [];
+        }
+
+        string suffix = "." + host;
+        var names = new List<string>();
+        if (!host.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+        {
+            names.Add("www." + host);
+        }
+
+        names.AddRange(cachedNames
+            .Where(n => n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.OrdinalIgnoreCase));
+        return names
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxRelatedNames)
+            .ToList();
     }
 
     /// <summary>

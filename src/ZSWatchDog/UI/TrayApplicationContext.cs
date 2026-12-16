@@ -26,6 +26,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _targetsSummaryItem;
     private readonly ToolStripMenuItem _killItem;
     private readonly ToolStripMenuItem _startupItem;
+    private readonly ToolStripMenuItem _widgetItem;
     private readonly System.Windows.Forms.Timer _timer;
 
     private AppConfig _config;
@@ -38,6 +39,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private SettingsForm? _settingsForm;
     private TargetsOverviewForm? _overviewForm;
     private DetectionHistoryForm? _historyForm;
+    private FloatingWidgetForm? _widgetForm;
     private ZscalerDetectionResult? _lastResult;
     private TargetsSnapshot _lastSnapshot = TargetsSnapshot.Empty;
     private BalloonAction _balloonAction = BalloonAction.None;
@@ -59,6 +61,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _targetsSummaryItem = new ToolStripMenuItem("Ciele: zisťujem…") { Enabled = false };
         var overviewItem = new ToolStripMenuItem("Prehľad cieľov (cez tunel / mimo)...", null, (_, _) => ShowOverview());
         var historyItem = new ToolStripMenuItem("História detekcií...", null, (_, _) => ShowHistory(null));
+        _widgetItem = new ToolStripMenuItem("Plávajúci widget", null, (_, _) => SetWidgetVisible(!_config.ShowFloatingWidget, save: true))
+        {
+            ToolTipText = "Malé okno vždy navrchu so stavom Zscaleru a cieľov (podrobnosti po prejdení myšou).",
+        };
         _killItem = new ToolStripMenuItem("Ukončiť Zscaler (Kill Switch)", null, (_, _) => ConfirmAndKillZscaler());
         var settingsItem = new ToolStripMenuItem("Nastavenia a zoznam domén...", null, (_, _) => ShowSettings());
         _startupItem = new ToolStripMenuItem("Spustiť po štarte Windows", null, (_, _) => ToggleStartup());
@@ -71,6 +77,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _targetsSummaryItem,
             overviewItem,
             historyItem,
+            _widgetItem,
             new ToolStripSeparator(),
             _killItem,
             settingsItem,
@@ -78,7 +85,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             new ToolStripSeparator(),
             exitItem,
         ]);
-        _menu.Opening += (_, _) => _startupItem.Checked = _startupService.IsEnabled();
+        _menu.Opening += (_, _) =>
+        {
+            _startupItem.Checked = _startupService.IsEnabled();
+            _widgetItem.Checked = _config.ShowFloatingWidget;
+        };
 
         _notifyIcon = new NotifyIcon
         {
@@ -94,6 +105,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _timer = new System.Windows.Forms.Timer { Interval = IntervalMilliseconds(_config) };
         _timer.Tick += async (_, _) => await RunCheckAsync();
         _timer.Start();
+
+        if (_config.ShowFloatingWidget)
+        {
+            SetWidgetVisible(true, save: false);
+        }
 
         _ = RunCheckAsync();
     }
@@ -194,6 +210,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _overviewForm.UpdateSnapshot(result, snapshot, _routeTracker.LastChanges);
         }
 
+        if (_widgetForm is { IsDisposed: false })
+        {
+            _widgetForm.UpdateSnapshot(result, snapshot, _routeTracker.LastChanges);
+        }
+
         // The settings dialog is modal, but the timer keeps ticking, so its state list stays live.
         if (_settingsForm is { IsDisposed: false })
         {
@@ -240,6 +261,77 @@ internal sealed class TrayApplicationContext : ApplicationContext
         form.Show();
         form.Activate();
         _ = RunCheckAsync();
+    }
+
+    /// <summary>Shows or hides the floating widget; with <paramref name="save"/> the choice is stored in config.json.</summary>
+    private void SetWidgetVisible(bool visible, bool save)
+    {
+        if (save && visible != _config.ShowFloatingWidget)
+        {
+            UpdateConfig(c => c.ShowFloatingWidget = visible);
+        }
+
+        _widgetItem.Checked = visible;
+        if (!visible)
+        {
+            _widgetForm?.Close();
+            _widgetForm = null;
+            return;
+        }
+
+        if (_widgetForm is { IsDisposed: false })
+        {
+            return;
+        }
+
+        var form = new FloatingWidgetForm(
+            _menu,
+            target =>
+            {
+                if (target is null)
+                {
+                    ShowOverview();
+                }
+                else
+                {
+                    ShowHistory(target);
+                }
+            },
+            (location, vertical) => UpdateConfig(c =>
+            {
+                c.FloatingWidgetX = location.X;
+                c.FloatingWidgetY = location.Y;
+                c.FloatingWidgetVertical = vertical;
+            }),
+            _config.FloatingWidgetCompact,
+            _config.FloatingWidgetVertical,
+            compact => UpdateConfig(c => c.FloatingWidgetCompact = compact));
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_widgetForm, form))
+            {
+                _widgetForm = null;
+            }
+
+            form.Dispose();
+        };
+        form.UpdateSnapshot(_lastResult, _lastSnapshot, _routeTracker.LastChanges);
+        form.PlaceAt(_config.FloatingWidgetX is { } x && _config.FloatingWidgetY is { } y ? new Point(x, y) : null);
+        _widgetForm = form;
+        form.Show();
+    }
+
+    /// <summary>Changes a copy of the configuration, saves it and makes it current (UI thread only).</summary>
+    private void UpdateConfig(Action<AppConfig> change)
+    {
+        AppConfig updated = _config.Clone();
+        change(updated);
+        if (!_configService.Save(updated))
+        {
+            Debug.WriteLine("ZSWatchDog: failed to save the widget settings.");
+        }
+
+        _config = updated;
     }
 
     /// <summary>Opens (or brings to front) the detection history, optionally filtered to one target.</summary>
@@ -466,6 +558,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
 
             AppConfig newConfig = form.ResultConfig;
+            // The widget can be toggled or moved while the dialog is open; keep its current state.
+            newConfig.ShowFloatingWidget = _config.ShowFloatingWidget;
+            newConfig.FloatingWidgetCompact = _config.FloatingWidgetCompact;
+            newConfig.FloatingWidgetVertical = _config.FloatingWidgetVertical;
+            newConfig.FloatingWidgetX = _config.FloatingWidgetX;
+            newConfig.FloatingWidgetY = _config.FloatingWidgetY;
             if (!_configService.Save(newConfig))
             {
                 MessageBox.Show(
@@ -513,6 +611,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _timer.Stop();
         _overviewForm?.Close();
         _historyForm?.Close();
+        _widgetForm?.Close();
         _notifyIcon.Visible = false;
         ExitThread();
     }
@@ -535,6 +634,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _overviewForm = null;
             _historyForm?.Dispose();
             _historyForm = null;
+            _widgetForm?.Dispose();
+            _widgetForm = null;
             _currentIcon?.Dispose();
             _currentIcon = null;
         }
