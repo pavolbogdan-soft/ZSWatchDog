@@ -79,12 +79,25 @@ Okná **Prehľad cieľov** a **História detekcií** majú tlačidlo *Exportova�
 - **CSV** je v UTF-8 s BOM, aby Excel správne zobrazil diakritiku; oddeľovač je oddeľovač zoznamu z nastavení Windows (pre slovenské nastavenie `;`). Hodnoty s oddeľovačom, úvodzovkami alebo zalomením riadku sú v úvodzovkách.
 - **JSON** (UTF-8 bez BOM) obsahuje čas exportu, verziu aplikácie, pri histórii použitý filter a strojovo čitateľné hodnoty (časy v ISO 8601 s časovým pásmom, trasy a stavy ako `ThroughTunnel`, `Red`…) spolu so slovenskými textami.
 
+### Plávajúci widget (POC)
+
+Položka menu **Plávajúci widget** zapne malé okno, ktoré je vždy navrchu nad ostatnými oknami. Okno neberie fokus, nie je na paneli úloh a obnovuje sa pri každej kontrole.
+
+- 1. riadok: čo stav Zscaleru znamená, napr. *Zscaler sleduje prevádzku*, *Zscaler čiastočne zapnutý*, *Zscaler vypnutý, nič nesleduje* (farebná bodka ako ikona v tray).
+- 2. riadok: počty cieľov **sledované** (idú cez Zscaler tunel, Zscaler ich vidí, červená), **nesledované** (idú priamo mimo Zscaleru, zelená) a **neurčené** (nedá sa zistiť, oranžová).
+- ďalej všetky ciele zo zoznamu, vpravo ich stav a pri aktívnom spojení aj počet spojení (napr. *sledované · 3*). Najprv sú ciele so spojením, ostatné sú stlmené so stavom podľa DNS a smerovania. V oboch skupinách sú najprv sledované, potom neurčené, potom nesledované. Naraz je vidno 12 cieľov, ďalšie sa posúvajú **kolieskom myši**.
+- **Prejdenie myšou** ukáže podrobnosti riadku: pri Zscaleri vysvetlenie stavu, čas kontroly, indikátory a adaptér, pri cieli trasu, spojenia, adaptér, IP adresy, poslednú zmenu trasy a **dôvod zaradenia**.
+- **Ťahanie** ľavým tlačidlom presunie okno (poloha sa uloží), **dvojklik** otvorí prehľad cieľov (na riadku cieľa jeho históriu), **pravé tlačidlo** otvorí menu aplikácie.
+
+Zapnutie a poloha sa ukladajú do `config.json` (`ShowFloatingWidget`, `FloatingWidgetX`, `FloatingWidgetY`). Ak uložená poloha nie je na žiadnej obrazovke (napr. po odpojení monitora), widget sa zobrazí v pravom dolnom rohu hlavnej obrazovky.
+
 ## Kontextové menu
 
 - aktuálny stav (len na čítanie)
 - súhrn cieľov: cez tunel / mimo / neurčené (len na čítanie)
 - **Prehľad cieľov (cez tunel / mimo)...**
 - **História detekcií...**
+- **Plávajúci widget** (zapnúť / vypnúť)
 - **Ukončiť Zscaler (Kill Switch)**
 - **Nastavenia a zoznam domén...**
 - **Spustiť po štarte Windows** (`HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`)
@@ -102,13 +115,16 @@ Okná **Prehľad cieľov** a **História detekcií** majú tlačidlo *Exportova�
   "NotificationCooldownMinutes": 5,
   "HistoryRetentionDays": 30,
   "IncludeDefaultTargets": true,
-  "WatchedTargets": [ "intranet.example.com" ]
+  "WatchedTargets": [ "intranet.example.com" ],
+  "ShowFloatingWidget": false,
+  "FloatingWidgetX": null,
+  "FloatingWidgetY": null
 }
 ```
 
 Sledované ciele = **predvolené ciele aplikácie** (ak `IncludeDefaultTargets` je `true`) **+ vlastné ciele** z `WatchedTargets`, bez duplicít (porovnanie bez ohľadu na veľkosť písmen). Predvolené ciele sú v kóde (`AppConfig.DefaultTargets`) a do `config.json` sa neukladajú, takže nová verzia aplikácie ich môže rozšíriť aj existujúcim používateľom: `github.com`, `chatgpt.com`, `gemini.google.com`, `claude.ai`, `api.anthropic.com`, `youtube.com`, `facebook.com`, `instagram.com`, `web.whatsapp.com`, `messenger.com`, `viber.com`, `slack.com`, `app.slack.com`, `chat.google.com`, `messages.google.com`, `192.168.1.1`.
 
-V Nastaveniach sa predvolené ciele zapínajú zaškrtávacím políčkom *Sledovať aj predvolené ciele aplikácie* (zoznam je v jeho tooltipe); textové pole obsahuje len vlastné ciele a tabuľka stavov ukazuje pri každom cieli zdroj (*predvolený* / *vlastný*). Config zo staršej verzie (bez `IncludeDefaultTargets`) sa pri načítaní prevedie: predvolené ciele sa z `WatchedTargets` odstránia a políčko sa zapne, takže sa nič nestratí. Sledujú sa len presne zadané názvy, nie ich subdomény.
+V Nastaveniach sa predvolené ciele zapínajú zaškrtávacím políčkom *Sledovať aj predvolené ciele aplikácie* (zoznam je v jeho tooltipe); textové pole obsahuje len vlastné ciele a tabuľka stavov ukazuje pri každom cieli zdroj (*predvolený* / *vlastný*). Config zo staršej verzie (bez `IncludeDefaultTargets`) sa pri načítaní prevedie: predvolené ciele sa z `WatchedTargets` odstránia a políčko sa zapne, takže sa nič nestratí. Spojenia sa k cieľu párujú podľa IP adries zadaného názvu, jeho `www.` verzie a subdomén, ktoré má Windows práve v DNS cache (`ipconfig /displaydns`), najviac 25 na cieľ. Napr. pre `youtube.com` sa počítajú aj spojenia na `www.youtube.com` alebo `m.youtube.com`, nie však na iné domény ako `googlevideo.com` (tie treba pridať ako vlastný cieľ). Spojenia cez QUIC (UDP) sa nepočítajú.
 
 ## Inštalácia
 
@@ -156,5 +172,5 @@ src/ZSWatchDog/
 ├── Program.cs                  # single-instance Mutex, spustenie TrayApplicationContext
 ├── Models/                     # AppConfig, ZscalerStatus, ZscalerDetectionResult, KillResult, TargetRoute, TargetObservation
 ├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative, SocketTableNative, SystemProxyResolver, ExportService
-└── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, ExportDialog, StatusIcon, NativeMethods
+└── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, FloatingWidgetForm, ExportDialog, StatusIcon, NativeMethods
 ```

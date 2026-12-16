@@ -1,0 +1,693 @@
+using System.Drawing.Drawing2D;
+using System.Text;
+using ZSWatchDog.Models;
+
+namespace ZSWatchDog.UI;
+
+/// <summary>
+/// Proof of concept of a small always-on-top status widget: Zscaler state, target counts
+/// (through tunnel / outside / undetermined) and every watched target (those without a connection dimmed).
+/// Hovering a row shows its details, including why the target got its route. When there are more targets
+/// than <see cref="MaxVisibleTargetRows"/>, the target list scrolls with the mouse wheel.
+/// The widget never takes focus; drag it with the left mouse button, double-click opens the overview
+/// (or the history of the target under the cursor), right-click opens the tray menu.
+/// </summary>
+internal sealed class FloatingWidgetForm : Form
+{
+    private const int BaseWidth = 320;          // logical pixels at 96 DPI
+    private const int BasePadding = 8;
+    private const int BaseDot = 10;
+    private const int MaxVisibleTargetRows = 12;
+    private const int FixedRows = 2;            // Zscaler line and counts line never scroll
+    private const int TooltipDurationMilliseconds = 30_000;
+
+    private static readonly Color Background = Color.FromArgb(32, 32, 36);
+    private static readonly Color Border = Color.FromArgb(80, 80, 90);
+    private static readonly Color Foreground = Color.FromArgb(235, 235, 235);
+    private static readonly Color DimForeground = Color.FromArgb(150, 150, 155);
+    private static readonly Color HoverBackground = Color.FromArgb(55, 55, 62);
+
+    private readonly System.ComponentModel.Container components = new();
+    private readonly ToolTip _toolTip;
+    private readonly Action<string?> _activateRequested;
+    private readonly Action<Point> _moved;
+    private readonly ContextMenuStrip _menu;
+    private Font _boldFont;
+    private List<WidgetRow> _rows = [new("Zisťujem stav…", Color.Gray, "Prvá kontrola ešte neskončila.", null, Dim: true)];
+    private int _hoverIndex = -1;           // index into _rows
+    private int _scrollOffset;              // first scrollable row shown
+    private string? _shownTooltip;
+    private Point _dragStartCursor;
+    private Point _dragStartLocation;
+    private bool _mouseDown;
+    private bool _dragging;
+
+    /// <summary>One painted line of the widget.</summary>
+    /// <param name="Text">Main text.</param>
+    /// <param name="Dot">Colour of the dot in front of the text.</param>
+    /// <param name="Tooltip">Details shown when hovering the row.</param>
+    /// <param name="Target">Target name, when the row belongs to one target.</param>
+    /// <param name="Dim">Draw the text in a dimmed colour.</param>
+    /// <param name="Counts">For the summary row: through / outside / undetermined counts drawn as three coloured dots.</param>
+    private sealed record WidgetRow(
+        string Text,
+        Color Dot,
+        string Tooltip,
+        string? Target,
+        bool Dim = false,
+        (int Through, int Outside, int Undetermined)? Counts = null,
+        string? RightText = null);
+
+    /// <param name="menu">Context menu shown on right-click (the tray menu).</param>
+    /// <param name="activateRequested">Double-click: opens the history of the given target, or the overview when null.</param>
+    /// <param name="moved">Called with the new top-left corner after the user dragged the widget.</param>
+    public FloatingWidgetForm(ContextMenuStrip menu, Action<string?> activateRequested, Action<Point> moved)
+    {
+        ArgumentNullException.ThrowIfNull(menu);
+        ArgumentNullException.ThrowIfNull(activateRequested);
+        ArgumentNullException.ThrowIfNull(moved);
+        _menu = menu;
+        _activateRequested = activateRequested;
+        _moved = moved;
+
+        Text = "ZSWatchDog – widget";
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        AutoScaleMode = AutoScaleMode.None;   // sizes are computed from DeviceDpi in RecalculateSize
+        BackColor = Background;
+        ForeColor = Foreground;
+        Font = new Font("Segoe UI", 9F);
+        Opacity = 0.92;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+
+        _boldFont = new Font(Font, FontStyle.Bold);
+        _toolTip = new ToolTip(components)
+        {
+            ShowAlways = true,     // the widget is never the active window
+            UseAnimation = false,
+            UseFading = false,
+        };
+
+        RecalculateSize();
+    }
+
+    /// <summary>The widget must not steal focus from the application the user works in.</summary>
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            // Topmost via the extended style instead of TopMost, which would activate the window.
+            cp.ExStyle |= NativeMethods.WS_EX_TOPMOST | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
+            return cp;
+        }
+    }
+
+    /// <summary>Places the widget at <paramref name="saved"/> when that is on a screen, otherwise in the bottom-right corner.</summary>
+    public void PlaceAt(Point? saved)
+    {
+        Rectangle bounds = new(saved ?? Point.Empty, Size);
+        bool visible = saved is not null && Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(bounds)
+            && s.WorkingArea.Contains(new Point(bounds.Left + bounds.Width / 2, bounds.Top + 4)));
+        if (visible)
+        {
+            Location = saved!.Value;
+            return;
+        }
+
+        Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
+        int margin = Scale(16);
+        Location = new Point(area.Right - Width - margin, area.Bottom - Height - margin);
+    }
+
+    /// <summary>Replaces the content with a new check result. Must be called on the UI thread.</summary>
+    public void UpdateSnapshot(
+        ZscalerDetectionResult? status,
+        TargetsSnapshot snapshot,
+        IReadOnlyDictionary<string, TargetRouteChange> lastChanges)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(lastChanges);
+
+        _rows = BuildRows(status, snapshot, lastChanges);
+        _scrollOffset = Math.Clamp(_scrollOffset, 0, MaxScrollOffset);
+        RecalculateSize();
+        KeepOnTop();
+        Invalidate();
+
+        // The rows may have moved; keep the tooltip of the row under the cursor current.
+        if (_hoverIndex >= 0 && !_dragging)
+        {
+            RefreshHover();
+        }
+    }
+
+    private static List<WidgetRow> BuildRows(
+        ZscalerDetectionResult? status,
+        TargetsSnapshot snapshot,
+        IReadOnlyDictionary<string, TargetRouteChange> lastChanges)
+    {
+        var rows = new List<WidgetRow>();
+        string time = snapshot.TakenAt == DateTime.MinValue ? "–" : snapshot.TakenAt.ToString("HH:mm:ss");
+
+        // 1) Zscaler state.
+        var header = new StringBuilder();
+        header.AppendLine(StatusExplanation(status?.Status));
+        header.AppendLine();
+        if (status is not null)
+        {
+            header.AppendLine($"Technicky: {status.Description}");
+        }
+
+        if (status is { Reasons.Count: > 0 })
+        {
+            header.AppendLine("Indikátory: " + string.Join(", ", status.Reasons));
+        }
+
+        header.AppendLine(snapshot.ZscalerAdapter is { } adapter
+            ? $"Virtuálny adaptér Zscaler: {adapter}"
+            : "Virtuálny adaptér Zscaler: nenájdený");
+        header.AppendLine($"Aktualizované: {time}");
+        header.AppendLine();
+        header.Append("Ťahaním presuniete, dvojklik otvorí prehľad, pravé tlačidlo otvorí menu," + Environment.NewLine +
+                      "koliesko myši posúva zoznam cieľov.");
+        rows.Add(new WidgetRow(
+            StatusTitle(status?.Status),
+            StatusColor(status?.Status),
+            header.ToString(),
+            Target: null));
+
+        // 2) Counts.
+        if (snapshot.Targets.Count == 0)
+        {
+            rows.Add(new WidgetRow("Žiadne sledované ciele", Color.Gray,
+                "Ciele pridáte v Nastaveniach (pravé tlačidlo → Nastavenia a zoznam domén...).", null, Dim: true));
+            return rows;
+        }
+
+        int through = snapshot.Count(TargetRoute.ThroughTunnel);
+        int outside = snapshot.Count(TargetRoute.OutsideTunnel);
+        int undetermined = snapshot.Count(TargetRoute.Undetermined);
+        rows.Add(new WidgetRow(
+            string.Empty,
+            Color.Empty,
+            $"Cieľov v zozname: {snapshot.Targets.Count}" + Environment.NewLine +
+            $"● {RouteLabel(TargetRoute.ThroughTunnel)}: {through} – {RouteExplanation(TargetRoute.ThroughTunnel)}" + Environment.NewLine +
+            $"● {RouteLabel(TargetRoute.OutsideTunnel)}: {outside} – {RouteExplanation(TargetRoute.OutsideTunnel)}" + Environment.NewLine +
+            $"● {RouteLabel(TargetRoute.Undetermined)}: {undetermined} – {RouteExplanation(TargetRoute.Undetermined)}" + Environment.NewLine +
+            $"Aktívne spojenie má {snapshot.Targets.Count(t => t.ConnectionCount > 0)} z nich.",
+            Target: null,
+            Counts: (through, outside, undetermined)));
+
+        // 3) All targets: connected ones first, the risky routes first within each group.
+        foreach (TargetObservation target in snapshot.Targets
+                     .OrderByDescending(t => t.ConnectionCount > 0)
+                     .ThenBy(t => RouteOrder(t.Route))
+                     .ThenBy(t => t.Target, StringComparer.OrdinalIgnoreCase))
+        {
+            bool connected = target.ConnectionCount > 0;
+            rows.Add(new WidgetRow(
+                target.Target,
+                RouteColor(target.Route),
+                DescribeTarget(target, lastChanges),
+                target.Target,
+                Dim: !connected,
+                RightText: connected
+                    ? $"{RouteLabel(target.Route)} · {target.ConnectionCount}"
+                    : RouteLabel(target.Route)));
+        }
+
+        return rows;
+    }
+
+    private static string DescribeTarget(TargetObservation target, IReadOnlyDictionary<string, TargetRouteChange> lastChanges)
+    {
+        var text = new StringBuilder();
+        text.AppendLine(target.Target);
+        text.AppendLine($"Stav: {RouteLabel(target.Route)} – {RouteExplanation(target.Route)}");
+        text.AppendLine(target.ConnectionCount > 0
+            ? $"Spojenia: {target.ConnectionCount}"
+            : "Spojenia: žiadne (trasa podľa DNS a smerovacej tabuľky)");
+        if (target.Adapters.Count > 0)
+        {
+            text.AppendLine($"Adaptér: {string.Join(", ", target.Adapters)}");
+        }
+
+        if (target.Addresses.Count > 0)
+        {
+            text.AppendLine($"IP adresy: {string.Join(", ", target.Addresses)}");
+        }
+
+        if (lastChanges.TryGetValue(target.Target, out TargetRouteChange? change))
+        {
+            text.AppendLine($"Posledná zmena trasy: {change.At:HH:mm:ss} {change.Transition}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(target.Note))
+        {
+            text.AppendLine();
+            text.AppendLine("Dôvod zaradenia:");
+            text.AppendLine(WrapText(target.Note, 70));
+        }
+
+        text.AppendLine();
+        text.Append("Dvojklik otvorí históriu detekcií tohto cieľa.");
+        return text.ToString();
+    }
+
+    /// <summary>Breaks a long note into lines so the tooltip does not span the whole screen.</summary>
+    private static string WrapText(string text, int width)
+    {
+        var result = new StringBuilder();
+        int lineLength = 0;
+        foreach (string word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (lineLength > 0 && lineLength + 1 + word.Length > width)
+            {
+                result.AppendLine();
+                lineLength = 0;
+            }
+            else if (lineLength > 0)
+            {
+                result.Append(' ');
+                lineLength++;
+            }
+
+            result.Append(word);
+            lineLength += word.Length;
+        }
+
+        return result.ToString();
+    }
+
+    /// <summary>Headline of the widget: what the Zscaler state means for the user, not the traffic-light colour.</summary>
+    private static string StatusTitle(ZscalerStatus? status) => status switch
+    {
+        ZscalerStatus.Red => "Zscaler sleduje prevádzku",
+        ZscalerStatus.Yellow => "Zscaler čiastočne zapnutý",
+        ZscalerStatus.Green => "Zscaler vypnutý, nič nesleduje",
+        _ => "Zisťujem stav Zscaleru…",
+    };
+
+    private static string StatusExplanation(ZscalerStatus? status) => status switch
+    {
+        ZscalerStatus.Red =>
+            "Zscaler beží a prevádzka tohto počítača ide cez jeho tunel." + Environment.NewLine +
+            "Správca Zscaleru ju môže vidieť a filtrovať (okrem výnimiek, ktoré idú priamo).",
+        ZscalerStatus.Yellow =>
+            "Zscaler nemá aktívny tunel, ale bežia jeho procesy alebo je nastavený proxy / PAC." + Environment.NewLine +
+            "Časť prevádzky môže ísť cez Zscaler.",
+        ZscalerStatus.Green => "Zscaler nebeží, prevádzka ide priamo do internetu.",
+        _ => "Prvá kontrola ešte neskončila.",
+    };
+
+    /// <summary>Short user-facing name of a route: does Zscaler see the traffic to the target?</summary>
+    private static string RouteLabel(TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => "sledované",
+        TargetRoute.OutsideTunnel => "nesledované",
+        _ => "neurčené",
+    };
+
+    private static string RouteExplanation(TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => "ide cez Zscaler tunel, Zscaler ho vidí",
+        TargetRoute.OutsideTunnel => "ide priamo, mimo Zscaleru",
+        _ => "nedá sa zistiť, či ide cez Zscaler",
+    };
+
+    private static int RouteOrder(TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => 0,
+        TargetRoute.Undetermined => 1,
+        _ => 2,
+    };
+
+    private static Color StatusColor(ZscalerStatus? status) => status switch
+    {
+        ZscalerStatus.Red => Color.Crimson,
+        ZscalerStatus.Yellow => Color.Gold,
+        ZscalerStatus.Green => Color.LimeGreen,
+        _ => Color.Gray,
+    };
+
+    /// <summary>Same meaning as the tray icon: red = Zscaler sees the traffic, green = it bypasses Zscaler.</summary>
+    private static Color RouteColor(TargetRoute route) => route switch
+    {
+        TargetRoute.ThroughTunnel => Color.Crimson,
+        TargetRoute.OutsideTunnel => Color.LimeGreen,
+        _ => Color.DarkOrange,
+    };
+
+    private int Scale(int logical) => (int)Math.Round(logical * DeviceDpi / 96.0);
+
+    private int RowHeight => Math.Max(Font.Height, _boldFont.Height) + Scale(6);
+
+    private int FixedCount => Math.Min(FixedRows, _rows.Count);
+
+    private int ScrollableCount => _rows.Count - FixedCount;
+
+    private int VisibleCount => FixedCount + Math.Min(ScrollableCount, MaxVisibleTargetRows);
+
+    private int MaxScrollOffset => Math.Max(0, ScrollableCount - MaxVisibleTargetRows);
+
+    /// <summary>Index into <see cref="_rows"/> of the row painted in the given visible slot.</summary>
+    private int RowForSlot(int slot) => slot < FixedCount ? slot : slot + _scrollOffset;
+
+    private void RecalculateSize()
+    {
+        int padding = Scale(BasePadding);
+        var size = new Size(Scale(BaseWidth), padding * 2 + VisibleCount * RowHeight);
+        if (ClientSize != size)
+        {
+            ClientSize = size;
+        }
+    }
+
+    private int RowAt(Point client)
+    {
+        int y = client.Y - Scale(BasePadding);
+        if (y < 0)
+        {
+            return -1;
+        }
+
+        int slot = y / RowHeight;
+        return slot < VisibleCount ? RowForSlot(slot) : -1;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        int padding = Scale(BasePadding);
+        int dot = Scale(BaseDot);
+        int rowHeight = RowHeight;
+        int width = ClientSize.Width - 2 * padding;
+
+        int visible = VisibleCount;
+        for (int slot = 0; slot < visible; slot++)
+        {
+            int i = RowForSlot(slot);
+            WidgetRow row = _rows[i];
+            var bounds = new Rectangle(padding, padding + slot * rowHeight, width - (MaxScrollOffset > 0 ? Scale(6) : 0), rowHeight);
+
+            if (i == _hoverIndex)
+            {
+                using var hover = new SolidBrush(HoverBackground);
+                g.FillRectangle(hover, Rectangle.Inflate(bounds, Scale(4), 0));
+            }
+
+            if (row.Counts is { } counts)
+            {
+                DrawCounts(g, bounds, counts, dot);
+                continue;
+            }
+
+            DrawDot(g, row.Dot, bounds.Left, bounds.Top + (rowHeight - dot) / 2, dot);
+
+            Font font = i == 0 ? _boldFont : Font;
+            int textLeft = bounds.Left + dot + Scale(6);
+            int rightWidth = 0;
+            if (row.RightText is { } right)
+            {
+                Size measured = TextRenderer.MeasureText(g, right, Font);
+                rightWidth = measured.Width;
+                TextRenderer.DrawText(g, right, Font,
+                    new Rectangle(bounds.Right - rightWidth, bounds.Top, rightWidth, rowHeight),
+                    DimForeground, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPadding);
+            }
+
+            TextRenderer.DrawText(g, row.Text, font,
+                new Rectangle(textLeft, bounds.Top, bounds.Right - rightWidth - Scale(4) - textLeft, rowHeight),
+                row.Dim ? DimForeground : Foreground,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+            // Separator under the Zscaler line.
+            if (i == 0 && _rows.Count > 1)
+            {
+                using var pen = new Pen(Border);
+                g.DrawLine(pen, bounds.Left, bounds.Bottom - 1, bounds.Right, bounds.Bottom - 1);
+            }
+        }
+
+        // Scroll bar of the target list.
+        if (MaxScrollOffset > 0)
+        {
+            int trackTop = padding + FixedCount * rowHeight + Scale(2);
+            int trackHeight = (visible - FixedCount) * rowHeight - Scale(4);
+            int thumbHeight = Math.Max(Scale(12), trackHeight * MaxVisibleTargetRows / ScrollableCount);
+            int thumbTop = trackTop + (trackHeight - thumbHeight) * _scrollOffset / MaxScrollOffset;
+            using var thumb = new SolidBrush(Border);
+            g.FillRectangle(thumb, ClientSize.Width - padding - Scale(3), thumbTop, Scale(3), thumbHeight);
+        }
+
+        using var borderPen = new Pen(Border);
+        g.SmoothingMode = SmoothingMode.None;
+        g.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    private void DrawCounts(Graphics g, Rectangle bounds, (int Through, int Outside, int Undetermined) counts, int dot)
+    {
+        (int Count, Color Color, string Label)[] parts =
+        [
+            (counts.Through, RouteColor(TargetRoute.ThroughTunnel), RouteLabel(TargetRoute.ThroughTunnel)),
+            (counts.Outside, RouteColor(TargetRoute.OutsideTunnel), RouteLabel(TargetRoute.OutsideTunnel)),
+            (counts.Undetermined, RouteColor(TargetRoute.Undetermined), RouteLabel(TargetRoute.Undetermined)),
+        ];
+
+        // Laid out one after another (the labels differ in length), starting at the left edge.
+        int left = bounds.Left;
+        int gap = Scale(12);
+        foreach ((int count, Color color, string label) in parts)
+        {
+            string text = $"{count} {label}";
+            int textWidth = TextRenderer.MeasureText(g, text, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+            DrawDot(g, color, left, bounds.Top + (bounds.Height - dot) / 2, dot);
+            int textLeft = left + dot + Scale(4);
+            TextRenderer.DrawText(g, text, Font,
+                new Rectangle(textLeft, bounds.Top, Math.Max(0, bounds.Right - textLeft), bounds.Height),
+                count > 0 ? Foreground : DimForeground,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            left = textLeft + textWidth + gap;
+        }
+    }
+
+    private static void DrawDot(Graphics g, Color color, int x, int y, int size)
+    {
+        if (color.IsEmpty)
+        {
+            return;
+        }
+
+        using var brush = new SolidBrush(color);
+        g.FillEllipse(brush, x, y, size, size);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left)
+        {
+            _mouseDown = true;
+            _dragging = false;
+            _dragStartCursor = Cursor.Position;
+            _dragStartLocation = Location;
+            Capture = true;
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+
+        if (_mouseDown)
+        {
+            Point cursor = Cursor.Position;
+            Size drag = SystemInformation.DragSize;
+            if (!_dragging && (Math.Abs(cursor.X - _dragStartCursor.X) > drag.Width || Math.Abs(cursor.Y - _dragStartCursor.Y) > drag.Height))
+            {
+                _dragging = true;
+                HideTooltip();
+            }
+
+            if (_dragging)
+            {
+                Location = new Point(
+                    _dragStartLocation.X + cursor.X - _dragStartCursor.X,
+                    _dragStartLocation.Y + cursor.Y - _dragStartCursor.Y);
+                return;
+            }
+        }
+
+        int index = RowAt(e.Location);
+        if (index != _hoverIndex)
+        {
+            SetHover(index);
+        }
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        int offset = Math.Clamp(_scrollOffset - Math.Sign(e.Delta) * SystemInformation.MouseWheelScrollLines, 0, MaxScrollOffset);
+        if (offset == _scrollOffset)
+        {
+            return;
+        }
+
+        _scrollOffset = offset;
+        Invalidate();
+        RefreshHover();
+    }
+
+    /// <summary>Re-evaluates which row is under the cursor (after scrolling or new data).</summary>
+    private void RefreshHover()
+    {
+        Point client = PointToClient(Cursor.Position);
+        int index = ClientRectangle.Contains(client) ? RowAt(client) : -1;
+        if (index != _hoverIndex)
+        {
+            SetHover(index);
+        }
+        else if (index >= 0)
+        {
+            ShowTooltip(_rows[index].Tooltip);   // same row, maybe new text
+        }
+    }
+
+    private void SetHover(int index)
+    {
+        _hoverIndex = index;
+        Invalidate();
+        if (index >= 0)
+        {
+            _shownTooltip = null;   // new row: show again at the cursor
+            ShowTooltip(_rows[index].Tooltip);
+        }
+        else
+        {
+            HideTooltip();
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left && _mouseDown)
+        {
+            _mouseDown = false;
+            Capture = false;
+            if (_dragging)
+            {
+                _dragging = false;
+                SnapIntoWorkingArea();
+                _moved(Location);
+            }
+        }
+        else if (e.Button == MouseButtons.Right)
+        {
+            HideTooltip();
+            _menu.Show(this, e.Location);
+        }
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        if (e.Button != MouseButtons.Left)
+        {
+            return;
+        }
+
+        HideTooltip();
+        int index = RowAt(e.Location);
+        _activateRequested(index >= 0 ? _rows[index].Target : null);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_dragging)
+        {
+            return;
+        }
+
+        _hoverIndex = -1;
+        HideTooltip();
+        Invalidate();
+    }
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        if (_boldFont is not null)   // null while the constructor sets the first font
+        {
+            Font old = _boldFont;
+            _boldFont = new Font(Font, FontStyle.Bold);
+            old.Dispose();
+            RecalculateSize();
+        }
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        RecalculateSize();
+        Invalidate();
+    }
+
+    /// <summary>Moves the widget fully onto the screen it was dropped on.</summary>
+    private void SnapIntoWorkingArea()
+    {
+        Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Location = new Point(
+            Math.Clamp(Left, area.Left, Math.Max(area.Left, area.Right - Width)),
+            Math.Clamp(Top, area.Top, Math.Max(area.Top, area.Bottom - Height)));
+    }
+
+    /// <summary>Other topmost windows (e.g. the taskbar) can cover the widget; put it back on top without activating it.</summary>
+    private void KeepOnTop()
+    {
+        if (IsHandleCreated && Visible)
+        {
+            NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+    }
+
+    private void ShowTooltip(string text)
+    {
+        if (text == _shownTooltip)
+        {
+            return;
+        }
+
+        _shownTooltip = text;
+        Point client = PointToClient(Cursor.Position);
+        _toolTip.Show(text, this, client.X + Scale(14), client.Y + Scale(18), TooltipDurationMilliseconds);
+    }
+
+    private void HideTooltip()
+    {
+        _shownTooltip = null;
+        _toolTip.Hide(this);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            components.Dispose();
+            _boldFont.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+}

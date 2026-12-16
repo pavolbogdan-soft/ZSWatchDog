@@ -71,6 +71,18 @@ public sealed class AppConfig
     /// </summary>
     public List<string> WatchedTargets { get; set; } = [];
 
+    /// <summary>Show the small always-on-top status widget (toggled from the tray menu).</summary>
+    public bool ShowFloatingWidget { get; set; }
+
+    /// <summary>
+    /// Last screen position (top-left corner, in pixels) of the floating widget; <c>null</c> until it was moved.
+    /// A position outside all current screens is ignored and the widget goes to the bottom-right corner.
+    /// </summary>
+    public int? FloatingWidgetX { get; set; }
+
+    /// <inheritdoc cref="FloatingWidgetX"/>
+    public int? FloatingWidgetY { get; set; }
+
     /// <summary>The targets actually watched: defaults (if included) followed by the user's own, without duplicates.</summary>
     [JsonIgnore]
     public IReadOnlyList<string> EffectiveTargets => CombineTargets(IncludeDefaultTargets != false, WatchedTargets);
@@ -114,5 +126,8 @@ public sealed class AppConfig
         HistoryRetentionDays = HistoryRetentionDays,
         IncludeDefaultTargets = IncludeDefaultTargets,
         WatchedTargets = [.. WatchedTargets],
+        ShowFloatingWidget = ShowFloatingWidget,
+        FloatingWidgetX = FloatingWidgetX,
+        FloatingWidgetY = FloatingWidgetY,
     };
 }
