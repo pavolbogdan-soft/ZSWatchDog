@@ -46,6 +46,7 @@ internal sealed class FloatingWidgetForm : Form
     private readonly ContextMenuStrip _menu;
     private Font _boldFont;
     private Font _badgeFont;
+    private Font _badgeHoverFont;
     private bool _compact;
     private bool _vertical;                 // compact strip runs top to bottom (docked to a side edge)
     private int _compactOffset;             // first badge shown in compact mode
@@ -115,6 +116,7 @@ internal sealed class FloatingWidgetForm : Form
 
         _boldFont = new Font(Font, FontStyle.Bold);
         _badgeFont = new Font(Font.FontFamily, 6.5F, FontStyle.Bold);
+        _badgeHoverFont = new Font(Font.FontFamily, 8F, FontStyle.Bold);
         _toolTip = new ToolTip(components)
         {
             ShowAlways = true,     // the widget is never the active window
@@ -609,6 +611,7 @@ internal sealed class FloatingWidgetForm : Form
 
     private void PaintCompact(Graphics g)
     {
+        (Rectangle Bounds, int Index)? zoomed = null;
         foreach ((Rectangle bounds, int index) in _compactHits)
         {
             if (index >= _rows.Count)
@@ -616,18 +619,8 @@ internal sealed class FloatingWidgetForm : Form
                 continue;
             }
 
-            WidgetRow row = _rows[index];
-            if (index == _hoverIndex)
-            {
-                using var hover = new SolidBrush(HoverBackground);
-                g.FillEllipse(hover, Rectangle.Inflate(bounds, Scale(2), Scale(2)));
-            }
-
             if (index == 0)
             {
-                // Zscaler state: a plain dot, a bit smaller than the badges.
-                int inset = Scale(4);
-                DrawDot(g, row.Dot, bounds.Left + inset, bounds.Top + inset, bounds.Width - 2 * inset);
                 using var separator = new Pen(Border);
                 if (_vertical)
                 {
@@ -639,26 +632,29 @@ internal sealed class FloatingWidgetForm : Form
                     int x = bounds.Right + Scale(3);
                     g.DrawLine(separator, x, bounds.Top + Scale(2), x, bounds.Bottom - Scale(2));
                 }
+            }
 
+            if (index == _hoverIndex)
+            {
+                zoomed = (bounds, index);   // drawn last, so it lies over its neighbours
                 continue;
             }
 
-            // Target badge: route colour, faded when there is no active connection.
-            Color fill = row.Dim ? Color.FromArgb(70, row.Dot) : row.Dot;
-            using (var brush = new SolidBrush(fill))
+            DrawCompactItem(g, _rows[index], index, bounds, _badgeFont, zoomed: false);
+        }
+
+        // Hover "zoom": the item under the cursor grows to the full strip thickness and gets a light ring,
+        // so it is clear which target the tooltip describes.
+        if (zoomed is { } hover)
+        {
+            int grow = Scale(CompactPadding);
+            Rectangle big = Rectangle.Inflate(hover.Bounds, grow, grow);
+            using (var background = new SolidBrush(Background))
             {
-                g.FillEllipse(brush, bounds);
+                g.FillEllipse(background, big);
             }
 
-            if (row.Dim)
-            {
-                using var ring = new Pen(Color.FromArgb(160, row.Dot), Math.Max(1, Scale(1)));
-                g.DrawEllipse(ring, bounds.Left, bounds.Top, bounds.Width - 1, bounds.Height - 1);
-            }
-
-            TextRenderer.DrawText(g, row.Target is { } target ? Initials(target) : "?", _badgeFont, bounds,
-                row.Dim ? Foreground : Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            DrawCompactItem(g, _rows[hover.Index], hover.Index, big, _badgeHoverFont, zoomed: true);
         }
 
         // Thin bar along the badges when they scroll (under them, or right of them in the vertical strip).
@@ -683,6 +679,42 @@ internal sealed class FloatingWidgetForm : Form
         using var borderPen = new Pen(Border);
         g.SmoothingMode = SmoothingMode.None;
         g.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    /// <summary>Draws the Zscaler dot (index 0) or a target badge into <paramref name="bounds"/>.</summary>
+    private void DrawCompactItem(Graphics g, WidgetRow row, int index, Rectangle bounds, Font font, bool zoomed)
+    {
+        if (index == 0)
+        {
+            // Zscaler state: a plain dot, a bit smaller than the badges.
+            int inset = Scale(zoomed ? 3 : 4);
+            DrawDot(g, row.Dot, bounds.Left + inset, bounds.Top + inset, bounds.Width - 2 * inset);
+        }
+        else
+        {
+            // Target badge: route colour, faded when there is no active connection.
+            Color fill = row.Dim ? Color.FromArgb(zoomed ? 110 : 70, row.Dot) : row.Dot;
+            using (var brush = new SolidBrush(fill))
+            {
+                g.FillEllipse(brush, bounds);
+            }
+
+            if (row.Dim)
+            {
+                using var ring = new Pen(Color.FromArgb(160, row.Dot), Math.Max(1, Scale(1)));
+                g.DrawEllipse(ring, bounds.Left, bounds.Top, bounds.Width - 1, bounds.Height - 1);
+            }
+
+            TextRenderer.DrawText(g, row.Target is { } target ? Initials(target) : "?", font, bounds,
+                row.Dim ? Foreground : Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
+
+        if (zoomed)
+        {
+            using var highlight = new Pen(Color.White, Math.Max(1, Scale(1)));
+            g.DrawEllipse(highlight, bounds.Left, bounds.Top, bounds.Width - 1, bounds.Height - 1);
+        }
     }
 
     /// <summary>Arrow in the top-right corner: up = collapse to the strip, down = expand to the list.</summary>
@@ -939,6 +971,9 @@ internal sealed class FloatingWidgetForm : Form
             Font oldBadge = _badgeFont;
             _badgeFont = new Font(Font.FontFamily, 6.5F, FontStyle.Bold);
             oldBadge.Dispose();
+            Font oldHover = _badgeHoverFont;
+            _badgeHoverFont = new Font(Font.FontFamily, 8F, FontStyle.Bold);
+            oldHover.Dispose();
             RecalculateSize();
         }
     }
@@ -1063,6 +1098,7 @@ internal sealed class FloatingWidgetForm : Form
             components.Dispose();
             _boldFont.Dispose();
             _badgeFont.Dispose();
+            _badgeHoverFont.Dispose();
         }
 
         base.Dispose(disposing);
