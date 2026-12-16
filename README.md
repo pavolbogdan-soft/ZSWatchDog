@@ -75,7 +75,7 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
 
 - História je v `%AppData%\ZSWatchDog\history.jsonl` (jeden JSON záznam na riadok), nikam sa neposiela.
 - Uchováva sa podľa nastavenia *Uchovať históriu detekcií* (`HistoryRetentionDays`, predvolene 30 dní, max. 365, `0` = vypnuté); najviac 20 000 záznamov.
-- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Pod zoznamom je panel **Detail záznamu**, ktorý po kliknutí na riadok ukáže celý záznam: čas, cieľ, udalosť, trasu s vysvetlením, počet spojení, stav Zscaleru a dôvod zaradenia rozpísaný po bodoch (pri viacerých vybraných riadkoch ten s fokusom). Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
+- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Pod zoznamom je panel **Detail vybraného záznamu**: vľavo čas, cieľ, udalosť, trasa s vysvetlením, počet spojení a stav Zscaleru, vpravo dôvod zaradenia rozpísaný po bodoch (pri viacerých vybraných riadkoch sa zobrazí ten s fokusom; výšku panela mení deliaca čiara). Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
 
 ### Export do CSV/JSON
 
