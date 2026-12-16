@@ -11,6 +11,9 @@ namespace ZSWatchDog.UI;
 /// than <see cref="MaxVisibleTargetRows"/>, the target list scrolls with the mouse wheel.
 /// The widget never takes focus; drag it with the left mouse button, double-click opens the overview
 /// (or the history of the target under the cursor), right-click opens the tray menu.
+/// The arrow in the top-right corner switches to a compact strip: the Zscaler dot followed by one small
+/// coloured badge with the initials of every target (same tooltips), and back. Dropped near the left or right
+/// screen edge the strip turns vertical and sticks to that edge; near the top or bottom edge it turns horizontal.
 /// </summary>
 internal sealed class FloatingWidgetForm : Form
 {
@@ -20,6 +23,14 @@ internal sealed class FloatingWidgetForm : Form
     private const int MaxVisibleTargetRows = 12;
     private const int FixedRows = 2;            // Zscaler line and counts line never scroll
     private const int TooltipDurationMilliseconds = 30_000;
+    private const int BaseToggle = 16;          // size of the collapse / expand arrow in the list
+    private const int CompactPadding = 3;       // compact strip: as thin as possible to sit at a screen edge
+    private const int CompactBadge = 18;        // compact strip: diameter of a target badge
+    private const int CompactGap = 3;
+    private const int CompactToggle = 12;
+    private const int DockDistance = 40;        // dropped this close to a screen edge, the strip docks to it
+    private const int MaxCompactBadges = 20;    // more badges scroll with the mouse wheel
+    private const int ToggleHit = -2;           // hover "row" of the collapse / expand arrow
 
     private static readonly Color Background = Color.FromArgb(32, 32, 36);
     private static readonly Color Border = Color.FromArgb(80, 80, 90);
@@ -30,9 +41,16 @@ internal sealed class FloatingWidgetForm : Form
     private readonly System.ComponentModel.Container components = new();
     private readonly ToolTip _toolTip;
     private readonly Action<string?> _activateRequested;
-    private readonly Action<Point> _moved;
+    private readonly Action<Point, bool> _moved;
+    private readonly Action<bool> _compactChanged;
     private readonly ContextMenuStrip _menu;
     private Font _boldFont;
+    private Font _badgeFont;
+    private bool _compact;
+    private bool _vertical;                 // compact strip runs top to bottom (docked to a side edge)
+    private int _compactOffset;             // first badge shown in compact mode
+    private List<(Rectangle Bounds, int Row)> _compactHits = [];
+    private bool _suppressSnap;
     private List<WidgetRow> _rows = [new("Zisťujem stav…", Color.Gray, "Prvá kontrola ešte neskončila.", null, Dim: true)];
     private int _hoverIndex = -1;           // index into _rows
     private int _scrollOffset;              // first scrollable row shown
@@ -60,15 +78,28 @@ internal sealed class FloatingWidgetForm : Form
 
     /// <param name="menu">Context menu shown on right-click (the tray menu).</param>
     /// <param name="activateRequested">Double-click: opens the history of the given target, or the overview when null.</param>
-    /// <param name="moved">Called with the new top-left corner after the user dragged the widget.</param>
-    public FloatingWidgetForm(ContextMenuStrip menu, Action<string?> activateRequested, Action<Point> moved)
+    /// <param name="moved">Called with the new top-left corner and the strip orientation (true = vertical) after a move.</param>
+    /// <param name="compact">Start in the compact mode.</param>
+    /// <param name="vertical">The compact strip runs vertically.</param>
+    /// <param name="compactChanged">Called after the user collapsed (true) or expanded (false) the widget.</param>
+    public FloatingWidgetForm(
+        ContextMenuStrip menu,
+        Action<string?> activateRequested,
+        Action<Point, bool> moved,
+        bool compact,
+        bool vertical,
+        Action<bool> compactChanged)
     {
         ArgumentNullException.ThrowIfNull(menu);
         ArgumentNullException.ThrowIfNull(activateRequested);
         ArgumentNullException.ThrowIfNull(moved);
+        ArgumentNullException.ThrowIfNull(compactChanged);
         _menu = menu;
         _activateRequested = activateRequested;
         _moved = moved;
+        _compact = compact;
+        _vertical = vertical;
+        _compactChanged = compactChanged;
 
         Text = "ZSWatchDog – widget";
         FormBorderStyle = FormBorderStyle.None;
@@ -83,6 +114,7 @@ internal sealed class FloatingWidgetForm : Form
         SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
 
         _boldFont = new Font(Font, FontStyle.Bold);
+        _badgeFont = new Font(Font.FontFamily, 6.5F, FontStyle.Bold);
         _toolTip = new ToolTip(components)
         {
             ShowAlways = true,     // the widget is never the active window
@@ -135,6 +167,7 @@ internal sealed class FloatingWidgetForm : Form
 
         _rows = BuildRows(status, snapshot, lastChanges);
         _scrollOffset = Math.Clamp(_scrollOffset, 0, MaxScrollOffset);
+        _compactOffset = Math.Clamp(_compactOffset, 0, MaxCompactOffset);
         RecalculateSize();
         KeepOnTop();
         Invalidate();
@@ -284,6 +317,40 @@ internal sealed class FloatingWidgetForm : Form
         return result.ToString();
     }
 
+    /// <summary>
+    /// Two letters for a compact badge: the first two letters of a single name (<c>youtube.com</c> → "Yo"),
+    /// or the initials of the first and the main label (<c>chat.google.com</c> → "CG"). "IP" for addresses.
+    /// </summary>
+    internal static string Initials(string target)
+    {
+        if (System.Net.IPAddress.TryParse(target, out _))
+        {
+            return "IP";
+        }
+
+        List<string> labels = target.Split('.', StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (labels.Count > 1)
+        {
+            labels.RemoveAt(labels.Count - 1);     // top-level domain
+        }
+
+        labels.RemoveAll(l => l.Equals("www", StringComparison.OrdinalIgnoreCase));
+        if (labels.Count == 0)
+        {
+            return "?";
+        }
+
+        if (labels.Count == 1)
+        {
+            string name = labels[0];
+            return name.Length == 1
+                ? name.ToUpperInvariant()
+                : char.ToUpperInvariant(name[0]) + name.Substring(1, 1).ToLowerInvariant();
+        }
+
+        return $"{char.ToUpperInvariant(labels[0][0])}{char.ToUpperInvariant(labels[^1][0])}";
+    }
+
     /// <summary>Headline of the widget: what the Zscaler state means for the user, not the traffic-light colour.</summary>
     private static string StatusTitle(ZscalerStatus? status) => status switch
     {
@@ -358,18 +425,98 @@ internal sealed class FloatingWidgetForm : Form
     /// <summary>Index into <see cref="_rows"/> of the row painted in the given visible slot.</summary>
     private int RowForSlot(int slot) => slot < FixedCount ? slot : slot + _scrollOffset;
 
+    private int MaxCompactOffset => Math.Max(0, ScrollableCount - MaxCompactBadges);
+
+    /// <summary>The collapse / expand arrow: top-right in the list and the horizontal strip, at the bottom of the vertical strip.</summary>
+    private Rectangle ToggleBounds
+    {
+        get
+        {
+            if (!_compact)
+            {
+                int padding = Scale(BasePadding);
+                int size = Scale(BaseToggle);
+                return new Rectangle(ClientSize.Width - padding - size, padding + (RowHeight - size) / 2, size, size);
+            }
+
+            int pad = Scale(CompactPadding);
+            int toggle = Scale(CompactToggle);
+            int offset = (Scale(CompactBadge) - toggle) / 2;
+            return _vertical
+                ? new Rectangle(pad + offset, ClientSize.Height - pad - toggle, toggle, toggle)
+                : new Rectangle(ClientSize.Width - pad - toggle, pad + offset, toggle, toggle);
+        }
+    }
+
     private void RecalculateSize()
     {
         int padding = Scale(BasePadding);
-        var size = new Size(Scale(BaseWidth), padding * 2 + VisibleCount * RowHeight);
+        Size size;
+        if (_compact)
+        {
+            int pad = Scale(CompactPadding);
+            int badge = Scale(CompactBadge);
+            int gap = Scale(CompactGap);
+            var hits = new List<(Rectangle Bounds, int Row)>();
+            int along = pad;   // position along the strip
+
+            Rectangle Slot(int position) => _vertical
+                ? new Rectangle(pad, position, badge, badge)
+                : new Rectangle(position, pad, badge, badge);
+
+            if (_rows.Count > 0)
+            {
+                hits.Add((Slot(along), 0));   // Zscaler state
+                along += badge + Scale(7);    // room for the separator
+            }
+
+            int shown = Math.Min(ScrollableCount, MaxCompactBadges);
+            for (int b = 0; b < shown; b++)
+            {
+                hits.Add((Slot(along), FixedCount + _compactOffset + b));
+                along += badge + gap;
+            }
+
+            _compactHits = hits;
+            int length = along + Scale(2) + Scale(CompactToggle) + pad;
+            int thickness = pad * 2 + badge;
+            size = _vertical ? new Size(thickness, length) : new Size(length, thickness);
+        }
+        else
+        {
+            size = new Size(Scale(BaseWidth), padding * 2 + VisibleCount * RowHeight);
+        }
+
         if (ClientSize != size)
         {
             ClientSize = size;
+            if (Visible && !_suppressSnap)
+            {
+                SnapIntoWorkingArea(Screen.FromRectangle(Bounds));
+            }
         }
     }
 
     private int RowAt(Point client)
     {
+        if (ToggleBounds.Contains(client))
+        {
+            return ToggleHit;
+        }
+
+        if (_compact)
+        {
+            foreach ((Rectangle bounds, int row) in _compactHits)
+            {
+                if (bounds.Contains(client) && row < _rows.Count)
+                {
+                    return row;
+                }
+            }
+
+            return -1;
+        }
+
         int y = client.Y - Scale(BasePadding);
         if (y < 0)
         {
@@ -385,6 +532,13 @@ internal sealed class FloatingWidgetForm : Form
         base.OnPaint(e);
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        DrawToggle(g);
+
+        if (_compact)
+        {
+            PaintCompact(g);
+            return;
+        }
 
         int padding = Scale(BasePadding);
         int dot = Scale(BaseDot);
@@ -414,7 +568,7 @@ internal sealed class FloatingWidgetForm : Form
 
             Font font = i == 0 ? _boldFont : Font;
             int textLeft = bounds.Left + dot + Scale(6);
-            int rightWidth = 0;
+            int rightWidth = i == 0 ? Scale(BaseToggle) + Scale(4) : 0;
             if (row.RightText is { } right)
             {
                 Size measured = TextRenderer.MeasureText(g, right, Font);
@@ -451,6 +605,125 @@ internal sealed class FloatingWidgetForm : Form
         using var borderPen = new Pen(Border);
         g.SmoothingMode = SmoothingMode.None;
         g.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    private void PaintCompact(Graphics g)
+    {
+        foreach ((Rectangle bounds, int index) in _compactHits)
+        {
+            if (index >= _rows.Count)
+            {
+                continue;
+            }
+
+            WidgetRow row = _rows[index];
+            if (index == _hoverIndex)
+            {
+                using var hover = new SolidBrush(HoverBackground);
+                g.FillEllipse(hover, Rectangle.Inflate(bounds, Scale(2), Scale(2)));
+            }
+
+            if (index == 0)
+            {
+                // Zscaler state: a plain dot, a bit smaller than the badges.
+                int inset = Scale(4);
+                DrawDot(g, row.Dot, bounds.Left + inset, bounds.Top + inset, bounds.Width - 2 * inset);
+                using var separator = new Pen(Border);
+                if (_vertical)
+                {
+                    int y = bounds.Bottom + Scale(3);
+                    g.DrawLine(separator, bounds.Left + Scale(2), y, bounds.Right - Scale(2), y);
+                }
+                else
+                {
+                    int x = bounds.Right + Scale(3);
+                    g.DrawLine(separator, x, bounds.Top + Scale(2), x, bounds.Bottom - Scale(2));
+                }
+
+                continue;
+            }
+
+            // Target badge: route colour, faded when there is no active connection.
+            Color fill = row.Dim ? Color.FromArgb(70, row.Dot) : row.Dot;
+            using (var brush = new SolidBrush(fill))
+            {
+                g.FillEllipse(brush, bounds);
+            }
+
+            if (row.Dim)
+            {
+                using var ring = new Pen(Color.FromArgb(160, row.Dot), Math.Max(1, Scale(1)));
+                g.DrawEllipse(ring, bounds.Left, bounds.Top, bounds.Width - 1, bounds.Height - 1);
+            }
+
+            TextRenderer.DrawText(g, row.Target is { } target ? Initials(target) : "?", _badgeFont, bounds,
+                row.Dim ? Foreground : Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
+
+        // Thin bar along the badges when they scroll (under them, or right of them in the vertical strip).
+        if (MaxCompactOffset > 0 && _compactHits.Count > 1)
+        {
+            Rectangle first = _compactHits[1].Bounds;
+            Rectangle last = _compactHits[^1].Bounds;
+            int track = _vertical ? last.Bottom - first.Top : last.Right - first.Left;
+            int thumbLength = Math.Max(Scale(12), track * MaxCompactBadges / ScrollableCount);
+            int thumbStart = (track - thumbLength) * _compactOffset / MaxCompactOffset;
+            using var thumb = new SolidBrush(Border);
+            if (_vertical)
+            {
+                g.FillRectangle(thumb, ClientSize.Width - Scale(2), first.Top + thumbStart, Scale(1) + 1, thumbLength);
+            }
+            else
+            {
+                g.FillRectangle(thumb, first.Left + thumbStart, ClientSize.Height - Scale(2), thumbLength, Scale(1) + 1);
+            }
+        }
+
+        using var borderPen = new Pen(Border);
+        g.SmoothingMode = SmoothingMode.None;
+        g.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    /// <summary>Arrow in the top-right corner: up = collapse to the strip, down = expand to the list.</summary>
+    private void DrawToggle(Graphics g)
+    {
+        Rectangle bounds = ToggleBounds;
+        if (_hoverIndex == ToggleHit)
+        {
+            using var hover = new SolidBrush(HoverBackground);
+            g.FillRectangle(hover, Rectangle.Inflate(bounds, Scale(2), Scale(2)));
+        }
+
+        int inset = Scale(_compact ? 2 : 4);
+        Rectangle r = Rectangle.Inflate(bounds, -inset, -inset);
+        PointF[] arrow = _compact
+            ? [new(r.Left, r.Top + r.Height * 0.25f), new(r.Right, r.Top + r.Height * 0.25f), new(r.Left + r.Width / 2f, r.Bottom - r.Height * 0.15f)]
+            : [new(r.Left, r.Bottom - r.Height * 0.25f), new(r.Right, r.Bottom - r.Height * 0.25f), new(r.Left + r.Width / 2f, r.Top + r.Height * 0.15f)];
+        using var brush = new SolidBrush(_hoverIndex == ToggleHit ? Foreground : DimForeground);
+        g.FillPolygon(brush, arrow);
+    }
+
+    private void SetCompact(bool compact)
+    {
+        if (_compact == compact)
+        {
+            return;
+        }
+
+        _compact = compact;
+        _hoverIndex = -1;
+        HideTooltip();
+        RecalculateSize();
+        if (compact)
+        {
+            // Back to the strip: stick to the nearest edge again (the list may have been pushed away from it).
+            DockToEdge(Screen.FromRectangle(Bounds));
+            _moved(Location, _vertical);
+        }
+
+        Invalidate();
+        _compactChanged(compact);
     }
 
     private void DrawCounts(Graphics g, Rectangle bounds, (int Through, int Outside, int Undetermined) counts, int dot)
@@ -536,6 +809,20 @@ internal sealed class FloatingWidgetForm : Form
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
+        if (_compact)
+        {
+            int badgeOffset = Math.Clamp(_compactOffset - Math.Sign(e.Delta) * SystemInformation.MouseWheelScrollLines, 0, MaxCompactOffset);
+            if (badgeOffset != _compactOffset)
+            {
+                _compactOffset = badgeOffset;
+                RecalculateSize();
+                Invalidate();
+                RefreshHover();
+            }
+
+            return;
+        }
+
         int offset = Math.Clamp(_scrollOffset - Math.Sign(e.Delta) * SystemInformation.MouseWheelScrollLines, 0, MaxScrollOffset);
         if (offset == _scrollOffset)
         {
@@ -560,22 +847,30 @@ internal sealed class FloatingWidgetForm : Form
         {
             ShowTooltip(_rows[index].Tooltip);   // same row, maybe new text
         }
+        else if (index == ToggleHit)
+        {
+            ShowTooltip(ToggleTooltip);
+        }
     }
 
     private void SetHover(int index)
     {
         _hoverIndex = index;
         Invalidate();
-        if (index >= 0)
+        if (index >= 0 || index == ToggleHit)
         {
             _shownTooltip = null;   // new row: show again at the cursor
-            ShowTooltip(_rows[index].Tooltip);
+            ShowTooltip(index == ToggleHit ? ToggleTooltip : _rows[index].Tooltip);
         }
         else
         {
             HideTooltip();
         }
     }
+
+    private string ToggleTooltip => _compact
+        ? "Rozbaliť na zoznam cieľov"
+        : "Zbaliť na kompaktný pás s iniciálami cieľov";
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
@@ -587,8 +882,12 @@ internal sealed class FloatingWidgetForm : Form
             if (_dragging)
             {
                 _dragging = false;
-                SnapIntoWorkingArea();
-                _moved(Location);
+                DockToEdge(Screen.FromPoint(Cursor.Position));
+                _moved(Location, _vertical);
+            }
+            else if (ToggleBounds.Contains(e.Location))
+            {
+                SetCompact(!_compact);
             }
         }
         else if (e.Button == MouseButtons.Right)
@@ -606,8 +905,13 @@ internal sealed class FloatingWidgetForm : Form
             return;
         }
 
-        HideTooltip();
         int index = RowAt(e.Location);
+        if (index == ToggleHit)
+        {
+            return;   // each click already toggled
+        }
+
+        HideTooltip();
         _activateRequested(index >= 0 ? _rows[index].Target : null);
     }
 
@@ -632,6 +936,9 @@ internal sealed class FloatingWidgetForm : Form
             Font old = _boldFont;
             _boldFont = new Font(Font, FontStyle.Bold);
             old.Dispose();
+            Font oldBadge = _badgeFont;
+            _badgeFont = new Font(Font.FontFamily, 6.5F, FontStyle.Bold);
+            oldBadge.Dispose();
             RecalculateSize();
         }
     }
@@ -643,10 +950,79 @@ internal sealed class FloatingWidgetForm : Form
         Invalidate();
     }
 
-    /// <summary>Moves the widget fully onto the screen it was dropped on.</summary>
-    private void SnapIntoWorkingArea()
+    /// <summary>
+    /// After a drop: the compact strip near a left / right edge turns vertical and sticks to that edge,
+    /// near a top / bottom edge it turns horizontal and sticks to it (the closer edge wins in a corner).
+    /// Then the widget is moved fully onto the screen.
+    /// </summary>
+    private void DockToEdge(Screen screen)
     {
-        Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Rectangle area = screen.WorkingArea;
+        if (_compact)
+        {
+            int left = Left - area.Left;
+            int right = area.Right - Right;
+            int top = Top - area.Top;
+            int bottom = area.Bottom - Bottom;
+            int side = Math.Min(left, right);
+            int topOrBottom = Math.Min(top, bottom);
+            int threshold = Scale(DockDistance);
+
+            bool? vertical = null;
+            if (side <= threshold && (topOrBottom > threshold || side < topOrBottom))
+            {
+                vertical = true;
+            }
+            else if (topOrBottom <= threshold)
+            {
+                vertical = false;
+            }
+
+            if (vertical is { } turn)
+            {
+                if (turn != _vertical)
+                {
+                    _vertical = turn;
+                    _compactHits = [];
+                    _hoverIndex = -1;
+                    HideTooltip();
+                    Point anchor = Location;
+                    RecalculateSizeWithoutSnap();
+                    Location = anchor;
+                }
+
+                if (turn)
+                {
+                    Left = right < left ? area.Right - Width : area.Left;
+                }
+                else
+                {
+                    Top = bottom < top ? area.Bottom - Height : area.Top;
+                }
+            }
+        }
+
+        SnapIntoWorkingArea(screen);
+        Invalidate();
+    }
+
+    private void RecalculateSizeWithoutSnap()
+    {
+        _suppressSnap = true;
+        try
+        {
+            RecalculateSize();
+        }
+        finally
+        {
+            _suppressSnap = false;
+        }
+    }
+
+    /// <summary>Moves the widget fully onto the given screen (where it was dropped, or where it is when it grows).</summary>
+    private void SnapIntoWorkingArea(Screen screen)
+    {
+        Rectangle area = screen.WorkingArea;
         Location = new Point(
             Math.Clamp(Left, area.Left, Math.Max(area.Left, area.Right - Width)),
             Math.Clamp(Top, area.Top, Math.Max(area.Top, area.Bottom - Height)));
@@ -686,6 +1062,7 @@ internal sealed class FloatingWidgetForm : Form
         {
             components.Dispose();
             _boldFont.Dispose();
+            _badgeFont.Dispose();
         }
 
         base.Dispose(disposing);

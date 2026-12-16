@@ -74,6 +74,12 @@ public sealed class AppConfig
     /// <summary>Show the small always-on-top status widget (toggled from the tray menu).</summary>
     public bool ShowFloatingWidget { get; set; }
 
+    /// <summary>Show the floating widget as a compact horizontal strip of target badges instead of the list.</summary>
+    public bool FloatingWidgetCompact { get; set; }
+
+    /// <summary>The compact strip runs vertically (it was docked to the left or right screen edge).</summary>
+    public bool FloatingWidgetVertical { get; set; }
+
     /// <summary>
     /// Last screen position (top-left corner, in pixels) of the floating widget; <c>null</c> until it was moved.
     /// A position outside all current screens is ignored and the widget goes to the bottom-right corner.
@@ -127,6 +133,8 @@ public sealed class AppConfig
         IncludeDefaultTargets = IncludeDefaultTargets,
         WatchedTargets = [.. WatchedTargets],
         ShowFloatingWidget = ShowFloatingWidget,
+        FloatingWidgetCompact = FloatingWidgetCompact,
+        FloatingWidgetVertical = FloatingWidgetVertical,
         FloatingWidgetX = FloatingWidgetX,
         FloatingWidgetY = FloatingWidgetY,
     };

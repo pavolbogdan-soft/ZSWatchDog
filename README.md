@@ -87,9 +87,11 @@ Položka menu **Plávajúci widget** zapne malé okno, ktoré je vždy navrchu n
 - 2. riadok: počty cieľov **sledované** (idú cez Zscaler tunel, Zscaler ich vidí, červená), **nesledované** (idú priamo mimo Zscaleru, zelená) a **neurčené** (nedá sa zistiť, oranžová).
 - ďalej všetky ciele zo zoznamu, vpravo ich stav a pri aktívnom spojení aj počet spojení (napr. *sledované · 3*). Najprv sú ciele so spojením, ostatné sú stlmené so stavom podľa DNS a smerovania. V oboch skupinách sú najprv sledované, potom neurčené, potom nesledované. Naraz je vidno 12 cieľov, ďalšie sa posúvajú **kolieskom myši**.
 - **Prejdenie myšou** ukáže podrobnosti riadku: pri Zscaleri vysvetlenie stavu, čas kontroly, indikátory a adaptér, pri cieli trasu, spojenia, adaptér, IP adresy, poslednú zmenu trasy a **dôvod zaradenia**.
+- **Šípka vpravo hore** prepína medzi rozbaleným zoznamom a **kompaktným pásom** (hrubý len 24 px): v páse je bodka stavu Zscaleru a za ňou pre každý cieľ malý farebný krúžok s iniciálami (`youtube.com` → *Yo*, `chat.google.com` → *CG*, IP adresa → *IP*). Plný krúžok má aktívne spojenie, priesvitný nie. Prejdenie myšou a dvojklik fungujú rovnako ako v zozname; pri viac ako 20 cieľoch sa pás posúva kolieskom myši.
+- Pás pustený blízko **ľavého alebo pravého** okraja obrazovky (do 40 px) sa otočí **na výšku** a prilepí sa k okraju (šípka je potom dole); pri **hornom alebo dolnom** okraji sa otočí **na šírku**. V rohu rozhoduje bližší okraj, inde si pás nechá doterajšiu orientáciu.
 - **Ťahanie** ľavým tlačidlom presunie okno (poloha sa uloží), **dvojklik** otvorí prehľad cieľov (na riadku cieľa jeho históriu), **pravé tlačidlo** otvorí menu aplikácie.
 
-Zapnutie a poloha sa ukladajú do `config.json` (`ShowFloatingWidget`, `FloatingWidgetX`, `FloatingWidgetY`). Ak uložená poloha nie je na žiadnej obrazovke (napr. po odpojení monitora), widget sa zobrazí v pravom dolnom rohu hlavnej obrazovky.
+Zapnutie, režim a poloha sa ukladajú do `config.json` (`ShowFloatingWidget`, `FloatingWidgetCompact`, `FloatingWidgetVertical`, `FloatingWidgetX`, `FloatingWidgetY`). Ak uložená poloha nie je na žiadnej obrazovke (napr. po odpojení monitora), widget sa zobrazí v pravom dolnom rohu hlavnej obrazovky.
 
 ## Kontextové menu
 
@@ -117,6 +119,8 @@ Zapnutie a poloha sa ukladajú do `config.json` (`ShowFloatingWidget`, `Floating
   "IncludeDefaultTargets": true,
   "WatchedTargets": [ "intranet.example.com" ],
   "ShowFloatingWidget": false,
+  "FloatingWidgetCompact": false,
+  "FloatingWidgetVertical": false,
   "FloatingWidgetX": null,
   "FloatingWidgetY": null
 }

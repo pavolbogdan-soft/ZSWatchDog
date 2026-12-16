@@ -297,11 +297,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
                     ShowHistory(target);
                 }
             },
-            location => UpdateConfig(c =>
+            (location, vertical) => UpdateConfig(c =>
             {
                 c.FloatingWidgetX = location.X;
                 c.FloatingWidgetY = location.Y;
-            }));
+                c.FloatingWidgetVertical = vertical;
+            }),
+            _config.FloatingWidgetCompact,
+            _config.FloatingWidgetVertical,
+            compact => UpdateConfig(c => c.FloatingWidgetCompact = compact));
         form.FormClosed += (_, _) =>
         {
             if (ReferenceEquals(_widgetForm, form))
@@ -556,6 +560,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             AppConfig newConfig = form.ResultConfig;
             // The widget can be toggled or moved while the dialog is open; keep its current state.
             newConfig.ShowFloatingWidget = _config.ShowFloatingWidget;
+            newConfig.FloatingWidgetCompact = _config.FloatingWidgetCompact;
+            newConfig.FloatingWidgetVertical = _config.FloatingWidgetVertical;
             newConfig.FloatingWidgetX = _config.FloatingWidgetX;
             newConfig.FloatingWidgetY = _config.FloatingWidgetY;
             if (!_configService.Save(newConfig))
