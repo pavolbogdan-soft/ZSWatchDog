@@ -268,6 +268,10 @@ internal sealed class DetectionHistoryForm : Form
         {
             item.ForeColor = Color.Firebrick;
         }
+        else if (entry.Route == TargetRoute.Intercepted)
+        {
+            item.ForeColor = Color.DarkOrchid;
+        }
         else if (entry.Kind == DetectionHistoryKind.Baseline && entry.ConnectionCount == 0)
         {
             item.ForeColor = SystemColors.GrayText;

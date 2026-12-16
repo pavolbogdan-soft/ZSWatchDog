@@ -357,11 +357,15 @@ internal sealed class SettingsForm : Form
             ? "predvolený"
             : "vlastný";
 
-    /// <summary>Through tunnel is red as in the history window; outside is green; undetermined is orange.</summary>
+    /// <summary>
+    /// Through tunnel is red as in the history window; intercepted by Zscaler is purple; outside is green;
+    /// undetermined is orange.
+    /// </summary>
     private static Color ColorFor(TargetRoute route) => route switch
     {
         TargetRoute.ThroughTunnel => Color.Firebrick,
         TargetRoute.OutsideTunnel => Color.ForestGreen,
+        TargetRoute.Intercepted => Color.DarkOrchid,
         _ => Color.DarkOrange,
     };
 

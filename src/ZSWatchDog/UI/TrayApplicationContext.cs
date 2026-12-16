@@ -231,7 +231,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         int active = snapshot.Targets.Count(t => t.ConnectionCount > 0);
+        int intercepted = snapshot.Count(TargetRoute.Intercepted);
         return $"Ciele: cez tunel {snapshot.Count(TargetRoute.ThroughTunnel)} | " +
+               (intercepted > 0 ? $"zachytené {intercepted} | " : string.Empty) +
                $"mimo {snapshot.Count(TargetRoute.OutsideTunnel)} | " +
                $"neurčené {snapshot.Count(TargetRoute.Undetermined)} " +
                $"(aktívne spojenie: {active})";

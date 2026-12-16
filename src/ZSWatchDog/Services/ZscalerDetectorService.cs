@@ -93,6 +93,7 @@ public sealed class ZscalerDetectorService
         TunnelEvidence? evidence = !hasTunnelAdapter && status != ZscalerStatus.Green
             ? TunnelEvidence.Capture(sockets)
             : null;
+        evidence?.MeasureCoverage(established);
         var processNames = new Dictionary<int, string>();
         IReadOnlyList<string> cachedNames = DnsCacheNative.GetCachedNames();
 
@@ -198,7 +199,11 @@ public sealed class ZscalerDetectorService
                 owners,
                 evidence.RedirectMode,
                 intercepted,
-                matching.Count - intercepted);
+                matching.Count - intercepted,
+                evidence.RedirectedAppConnections,
+                evidence.InternetAppConnections,
+                targetAddresses.All(IsLocalNetworkAddress),
+                evidence.NotRedirectedProcessIds.Select(id => ProcessName(id, processNames)).ToList());
             (route, note) = ClassifyWithoutAdapter(input);
         }
         else
@@ -291,6 +296,12 @@ public sealed class ZscalerDetectorService
     /// </param>
     /// <param name="Intercepted">App connections to the target that have such a redirected ZSATunnel counterpart.</param>
     /// <param name="NotIntercepted">App connections to the target without a counterpart (not redirected by the driver).</param>
+    /// <param name="RedirectedAppConnections">
+    /// All app connections to internet addresses (any target) that the driver redirected to ZSATunnel right now.
+    /// </param>
+    /// <param name="InternetAppConnections">All app connections to internet addresses right now (not ZSATunnel's own).</param>
+    /// <param name="LocalTarget">Every address of the target is in the local network (private, link-local).</param>
+    /// <param name="NotRedirectedOwners">Processes with internet connections the driver did not redirect (one entry per connection).</param>
     internal sealed record NoAdapterInput(
         bool TunnelRunning,
         int CloudConnections,
@@ -301,7 +312,11 @@ public sealed class ZscalerDetectorService
         IReadOnlyList<string> DirectOwners,
         bool RedirectMode = false,
         int Intercepted = 0,
-        int NotIntercepted = 0);
+        int NotIntercepted = 0,
+        int RedirectedAppConnections = 0,
+        int InternetAppConnections = 0,
+        bool LocalTarget = false,
+        IReadOnlyList<string>? NotRedirectedOwners = null);
 
     /// <summary>
     /// Classifies a target while Zscaler is active without a virtual adapter (Z-Tunnel 2.0 filter driver,
@@ -348,8 +363,7 @@ public sealed class ZscalerDetectorService
 
         if (input.RedirectMode)
         {
-            return (TargetRoute.Undetermined,
-                "Zscaler ovládač (WFP) presmerúva spojenia na ZSATunnel; trasa sa dá zistiť len z aktívneho spojenia a cieľ teraz žiadne nemá");
+            return ClassifyRedirectedWithoutConnection(input);
         }
 
         if (input.ZscalerProxy)
@@ -376,16 +390,77 @@ public sealed class ZscalerDetectorService
     /// Driver (WFP) mode: the driver redirects app connections to ZSATunnel's local port. Whether ZSATunnel then
     /// forwards a connection through the tunnel or lets it out as a bypass cannot be seen from the socket tables:
     /// verified on a real machine, ZSATunnel opens its own connection to the destination's IP in both cases (the
-    /// tunnelled one is wrapped below the socket layer). So the result stays undetermined; the note says what was seen.
+    /// tunnelled one is wrapped below the socket layer). What is certain is that Zscaler got the connection, so a
+    /// target whose connections were all redirected is <see cref="TargetRoute.Intercepted"/>; mixed or
+    /// not redirected connections stay undetermined.
     /// </summary>
     private static (TargetRoute Route, string Note) ClassifyRedirected(NoAdapterInput input)
     {
+        const string unknownPath = "či ich posiela do firemného cloudu (tunel) alebo výnimkou (bypass) priamo, sa z PC zistiť nedá";
         int total = input.Intercepted + input.NotIntercepted;
-        string seen = input.Intercepted == total
-            ? $"Zscaler ovládač presmeroval všetky spojenia ({total}) na ZSATunnel"
-            : $"Zscaler ovládač presmeroval {input.Intercepted} z {total} spojení na ZSATunnel";
+        if (input.Intercepted == total)
+        {
+            return (TargetRoute.Intercepted,
+                $"Zscaler ovládač odovzdal všetky spojenia ({total}) agentovi ZSATunnel, Zscaler ich teda vidí; {unknownPath}");
+        }
+
+        string seen = input.Intercepted == 0
+            ? $"Zscaler ovládač nepresmeroval žiadne z {total} spojení na ZSATunnel (napr. spojenie vzniklo pred štartom Zscaleru alebo ide o výnimku ovládača)"
+            : $"Zscaler ovládač presmeroval na ZSATunnel {input.Intercepted} z {total} spojení";
+        return (TargetRoute.Undetermined, $"{seen}; {unknownPath}");
+    }
+
+    /// <summary>
+    /// Driver (WFP) mode, target without a live connection. When the driver currently redirects every internet
+    /// connection of every app, a new connection to the target would be intercepted as well; the note says this
+    /// is an expectation, not an observation. Local network targets and partial redirection stay undetermined.
+    /// </summary>
+    private static (TargetRoute Route, string Note) ClassifyRedirectedWithoutConnection(NoAdapterInput input)
+    {
+        if (input.LocalTarget)
+        {
+            return (TargetRoute.Undetermined,
+                "cieľ je v lokálnej sieti a nemá aktívne spojenie; či by ho Zscaler ovládač zachytil, sa nedá povedať");
+        }
+
+        if (input.InternetAppConnections > 0 && input.RedirectedAppConnections == input.InternetAppConnections)
+        {
+            return (TargetRoute.Intercepted,
+                $"bez aktívneho spojenia, predpoklad: Zscaler ovládač teraz odovzdáva ZSATunnel všetky spojenia do internetu " +
+                $"({input.InternetAppConnections} z {input.InternetAppConnections}), zachytil by teda aj spojenie na tento cieľ");
+        }
+
+        string coverage = input.InternetAppConnections > 0
+            ? $"Zscaler ovládač (WFP) teraz odovzdáva ZSATunnel {input.RedirectedAppConnections} z {input.InternetAppConnections} spojení do internetu" +
+              (input.NotRedirectedOwners is { Count: > 0 } owners ? $" (nie: {DescribeOwners(owners)})" : string.Empty)
+            : "Zscaler ovládač (WFP) beží, ale teraz nevidno žiadne iné spojenie do internetu";
         return (TargetRoute.Undetermined,
-            $"{seen}; či ich posiela do tunela alebo výnimkou (bypass) priamo, sa z tabuľky spojení zistiť nedá");
+            $"{coverage}; cieľ nemá aktívne spojenie, takže sa nedá povedať, či by ho zachytil");
+    }
+
+    /// <summary>
+    /// Local network address: private IPv4 (10/8, 172.16/12, 192.168/16), link-local, loopback, IPv6 unique local
+    /// or link-local. The ZPA range 100.64.0.0/10 is not local (it always goes through Zscaler).
+    /// </summary>
+    internal static bool IsLocalNetworkAddress(IPAddress address)
+    {
+        address = Canonicalize(address);
+        if (IPAddress.IsLoopback(address))
+        {
+            return true;
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            byte[] v6 = address.GetAddressBytes();
+            return address.IsIPv6LinkLocal || (v6[0] & 0xFE) == 0xFC;
+        }
+
+        byte[] b = address.GetAddressBytes();
+        return b[0] == 10 ||
+               (b[0] == 172 && (b[1] & 0xF0) == 16) ||
+               (b[0] == 192 && b[1] == 168) ||
+               (b[0] == 169 && b[1] == 254);
     }
 
     private static string ProxyText(ProxyDecision proxy) => proxy.Source switch
@@ -482,6 +557,67 @@ public sealed class ZscalerDetectorService
         public bool IsRedirected(TcpSocketRow app) => Redirected.Contains((app.Remote, app.LocalPort));
 
         public int CloudConnections { get; private set; }
+
+        /// <summary>App connections (not ZSATunnel's) to internet addresses, see <see cref="MeasureCoverage"/>.</summary>
+        public int InternetAppConnections { get; private set; }
+
+        /// <summary>How many of <see cref="InternetAppConnections"/> the driver redirected to ZSATunnel.</summary>
+        public int RedirectedAppConnections { get; private set; }
+
+        /// <summary>Owners of the internet connections that were not redirected (one entry per connection).</summary>
+        public List<int> NotRedirectedProcessIds { get; } = [];
+
+        /// <summary>
+        /// Zscaler's own processes (ZSATray, ZSAService, ZSAUpm, ...): the driver never redirects their connections
+        /// to the cloud, so they say nothing about how other traffic is handled.
+        /// </summary>
+        private HashSet<int> ZscalerProcessIds { get; } = [];
+
+        /// <summary>Counts how many app connections to the internet the driver redirects right now.</summary>
+        public void MeasureCoverage(IEnumerable<TcpSocketRow> established)
+        {
+            if (!RedirectMode)
+            {
+                return;
+            }
+
+            ZscalerProcessIds.UnionWith(TunnelProcessIds);
+            try
+            {
+                foreach (Process process in Process.GetProcesses())
+                {
+                    if (process.ProcessName.StartsWith("ZSA", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ZscalerProcessIds.Add(process.Id);
+                    }
+
+                    process.Dispose();
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Process list not available; only ZSATunnel is left out.
+            }
+
+            foreach (TcpSocketRow socket in established)
+            {
+                if (ZscalerProcessIds.Contains(socket.ProcessId) || IsLocalNetworkAddress(socket.Remote) ||
+                    SocketTableNative.IsUnspecified(socket.Remote))
+                {
+                    continue;
+                }
+
+                InternetAppConnections++;
+                if (IsRedirected(socket))
+                {
+                    RedirectedAppConnections++;
+                }
+                else
+                {
+                    NotRedirectedProcessIds.Add(socket.ProcessId);
+                }
+            }
+        }
 
         public int UdpSockets { get; private set; }
 
