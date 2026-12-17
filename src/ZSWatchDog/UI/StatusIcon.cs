@@ -22,12 +22,7 @@ internal sealed class StatusIcon : IDisposable
 
     public static StatusIcon Create(ZscalerStatus status)
     {
-        Color fill = status switch
-        {
-            ZscalerStatus.Red => Color.Crimson,
-            ZscalerStatus.Yellow => Color.Gold,
-            _ => Color.LimeGreen,
-        };
+        Color fill = Theme.Current.StatusColor(status is ZscalerStatus.Red or ZscalerStatus.Yellow ? status : ZscalerStatus.Green);
 
         using var bitmap = new Bitmap(Size, Size);
         using (Graphics g = Graphics.FromImage(bitmap))

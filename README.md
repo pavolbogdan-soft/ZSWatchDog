@@ -75,7 +75,7 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
 
 - História je v `%AppData%\ZSWatchDog\history.jsonl` (jeden JSON záznam na riadok), nikam sa neposiela.
 - Uchováva sa podľa nastavenia *Uchovať históriu detekcií* (`HistoryRetentionDays`, predvolene 30 dní, max. 365, `0` = vypnuté); najviac 20 000 záznamov.
-- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Pod zoznamom je panel **Detail vybraného záznamu**: vľavo čas, cieľ, udalosť, trasa s vysvetlením, počet spojení a stav Zscaleru, vpravo dôvod zaradenia rozpísaný po bodoch (pri viacerých vybraných riadkoch sa zobrazí ten s fokusom; výšku panela mení deliaca čiara). Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
+- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); farebný pásik vľavo a farba stĺpca *Trasa* ukazujú trasu (cez tunel červená, zachytené fialová, mimo tunela zelená, neurčené oranžová), pri zmene stavu Zscaleru farba stĺpca *Zscaler* nový stav. Pod zoznamom je karta **Detail vybraného záznamu** v štýle info bubliny widgetu: cieľ s farebným štítkom trasy, vysvetlenie trasy, čas, udalosť, trasa, počet spojení a stav Zscaleru a dôvod zaradenia rozpísaný po bodoch (pri širokom okne vedľa seba; pri viacerých vybraných riadkoch sa zobrazí ten s fokusom; výšku karty mení deliaca čiara; Ctrl+C alebo pravé tlačidlo skopíruje záznam ako text). Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
 
 ### Export do CSV/JSON
 
@@ -99,6 +99,17 @@ Položka menu **Plávajúci widget** zapne malé okno, ktoré je vždy navrchu n
 - **Ťahanie** ľavým tlačidlom presunie okno (poloha sa uloží), **dvojklik** otvorí prehľad cieľov (na riadku cieľa jeho históriu), **pravé tlačidlo** otvorí menu aplikácie.
 
 Zapnutie, režim a poloha sa ukladajú do `config.json` (`ShowFloatingWidget`, `FloatingWidgetCompact`, `FloatingWidgetVertical`, `FloatingWidgetX`, `FloatingWidgetY`). Ak uložená poloha nie je na žiadnej obrazovke (napr. po odpojení monitora), widget sa zobrazí v pravom dolnom rohu hlavnej obrazovky.
+
+### Vzhľad
+
+Všetky okná (prehľad cieľov, história, nastavenia, widget a jeho bublina, menu ikony) majú jeden tmavý vzhľad odvodený od info bubliny widgetu. Farby, písma a rozostupy sú na jednom mieste v `UI/Theme.cs` (paleta `ThemePalette`), takže sa neskôr dajú pridať ďalšie témy (svetlá, podľa systému):
+
+- tmavé pozadie okna, obsah na kartách a v zoznamoch s jemným orámovaním, zaoblené rohy kariet,
+- stav ako farebný pásik vľavo, bodka alebo štítok (cez tunel červená, zachytené fialová, mimo tunela zelená, neurčené oranžová; Zscaler červená / žltá / zelená ako ikona),
+- nadpisy sekcií malým písmom VEĽKÝMI PÍSMENAMI, popisy a pomocné texty tlmenou farbou,
+- ploché tlačidlá, hlavná akcia dialógu (*Uložiť*) vo farbe zvýraznenia, tmavé zoznamy, rozbaľovacie polia, tooltipy, menu a titulný pruh okna.
+
+Systémové dialógy (výber súboru pri exporte, potvrdenia) ostávajú v štýle Windows.
 
 ## Kontextové menu
 
@@ -183,5 +194,6 @@ src/ZSWatchDog/
 ├── Program.cs                  # single-instance Mutex, spustenie TrayApplicationContext
 ├── Models/                     # AppConfig, ZscalerStatus, ZscalerDetectionResult, KillResult, TargetRoute, TargetObservation
 ├── Services/                   # ConfigService, ZscalerDetectorService, StartupService, IpHelperNative, SocketTableNative, SystemProxyResolver, ExportService
-└── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, FloatingWidgetForm, InfoPopupForm, ExportDialog, StatusIcon, NativeMethods
+└── UI/                         # TrayApplicationContext, SettingsForm, TargetsOverviewForm, DetectionHistoryForm, FloatingWidgetForm, InfoPopupForm, ExportDialog, StatusIcon, NativeMethods
+                                # Theme (paleta, písma, štýl ovládacích prvkov), InfoCardRenderer + InfoCardView (karta ako bublina), ThemedListView, ThemedComboBox
 ```
