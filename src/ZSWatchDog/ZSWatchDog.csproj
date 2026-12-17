@@ -11,7 +11,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Product>ZSWatchDog</Product>
     <Description>Tray watchdog that shows whether Zscaler is active and which watched targets go through it.</Description>
-    <Version>1.12.0</Version>
+    <Version>1.11.1</Version>
   </PropertyGroup>
 
 </Project>
