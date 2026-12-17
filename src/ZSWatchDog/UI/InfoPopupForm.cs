@@ -38,9 +38,7 @@ internal sealed record InfoCard(
 internal sealed class InfoPopupForm : Form
 {
     private const int BaseWidth = 340;          // logical pixels at 96 DPI
-    private const int BasePadding = 12;
-    private const int BaseStripe = 4;
-    private const int BaseRadius = 8;           // rounded corners of the body
+    private const int BaseRadius = Theme.Radius; // rounded corners of the body
     private const int BaseBeakDepth = 9;        // how far the pointer sticks out of the body
     private const int BaseBeakHalf = 8;         // half the width of the pointer's base
     private const int BaseBeakGap = 1;          // between the pointer's tip and the widget
@@ -54,29 +52,6 @@ internal sealed class InfoPopupForm : Form
         Bottom,
     }
 
-    private static readonly Color Background = Color.FromArgb(38, 38, 44);
-    private static readonly Color Border = Color.FromArgb(78, 78, 90);
-    private static readonly Color Foreground = Color.FromArgb(238, 238, 240);
-    private static readonly Color DimForeground = Color.FromArgb(160, 160, 168);
-    private static readonly Color Separator = Color.FromArgb(62, 62, 72);
-
-    private const TextFormatFlags WrapFlags =
-        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.TextBoxControl;
-
-    private const TextFormatFlags LineFlags =
-        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
-
-    /// <summary>
-    /// For measuring one line. Without EndEllipsis: measuring with it and an empty proposed size returns a
-    /// truncated width, which cut the badge and the field names down to "zac…" and "Sp…".
-    /// </summary>
-    private const TextFormatFlags MeasureLineFlags =
-        TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-
-    private Font _titleFont = null!;
-    private Font _textFont = null!;
-    private Font _smallFont = null!;
-    private Font _sectionFont = null!;
     private InfoCard? _card;
     private string? _shownSignature;
     private Rectangle _shownAnchor;
@@ -90,11 +65,10 @@ internal sealed class InfoPopupForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
-        BackColor = Background;
+        BackColor = Theme.Current.Surface;
         Opacity = 0.98;   // layered window: together with WS_EX_TRANSPARENT the mouse passes through
         DoubleBuffered = true;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
-        CreateFonts();
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -281,8 +255,8 @@ internal sealed class InfoPopupForm : Form
     private Size Measure()
     {
         using Graphics g = CreateGraphics();
-        int height = LayoutCard(g, draw: false, Point.Empty);
-        return new Size(Scale(BaseWidth), height);
+        int width = Scale(BaseWidth);
+        return new Size(width, InfoCardRenderer.Measure(g, _card, width, DeviceDpi));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -295,191 +269,18 @@ internal sealed class InfoPopupForm : Form
         // State colour as a stripe along the left edge of the body.
         if (_card is { } card)
         {
-            using var accent = new SolidBrush(card.Accent);
-            System.Drawing.Drawing2D.GraphicsState state = g.Save();
-            g.SetClip(outline);
-            g.FillRectangle(accent, _body.Left, _body.Top, Scale(BaseStripe), _body.Height);
-            g.Restore(state);
+            InfoCardRenderer.DrawStripe(g, outline, card.Accent, _body, DeviceDpi);
         }
 
-        LayoutCard(g, draw: true, _body.Location);
+        InfoCardRenderer.Draw(g, _card, _body, DeviceDpi);
 
-        using var border = new Pen(Border);
+        using var border = new Pen(Theme.Current.Border);
         g.DrawPath(border, outline);
-    }
-
-    /// <summary>Measures (and with <paramref name="draw"/> paints) the card; returns the needed height.</summary>
-    private int LayoutCard(Graphics g, bool draw, Point origin)
-    {
-        InfoCard? card = _card;
-        if (card is null)
-        {
-            return Scale(BasePadding) * 2;
-        }
-
-        int padding = Scale(BasePadding);
-        int stripe = Scale(BaseStripe);
-        int left = origin.X + stripe + padding;
-        int width = Scale(BaseWidth) - stripe - 2 * padding;
-        int y = origin.Y + padding;
-
-        // Title with the state badge on the right.
-        int badgeWidth = 0;
-        int titleHeight = _titleFont.Height;
-        if (card.Badge is { Length: > 0 } badge)
-        {
-            Size text = TextRenderer.MeasureText(g, badge, _smallFont, new Size(int.MaxValue, int.MaxValue), MeasureLineFlags);
-            int badgeHeight = _smallFont.Height + Scale(4);
-            badgeWidth = text.Width + Scale(14);
-            if (draw)
-            {
-                var pill = new Rectangle(left + width - badgeWidth, y + (titleHeight - badgeHeight) / 2, badgeWidth, badgeHeight);
-                using (var fill = new SolidBrush(card.Accent))
-                using (var path = RoundedRectangle(pill, badgeHeight / 2))
-                {
-                    var mode = g.SmoothingMode;
-                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    g.FillPath(fill, path);
-                    g.SmoothingMode = mode;
-                }
-
-                TextRenderer.DrawText(g, badge, _smallFont, pill, ContrastingText(card.Accent),
-                    LineFlags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            }
-
-            badgeWidth += Scale(8);
-        }
-
-        if (draw)
-        {
-            TextRenderer.DrawText(g, card.Title, _titleFont,
-                new Rectangle(left, y, width - badgeWidth, titleHeight), Foreground, LineFlags);
-        }
-
-        y += titleHeight;
-
-        if (card.Summary is { Length: > 0 } summary)
-        {
-            y += Scale(3);
-            y += DrawWrapped(g, draw, summary, _textFont, DimForeground, left, y, width);
-        }
-
-        // Key / value lines; all keys share one column.
-        IReadOnlyList<KeyValuePair<string, string>> fields = card.Fields ?? [];
-        if (fields.Count > 0)
-        {
-            y += Scale(8);
-            if (draw)
-            {
-                using var pen = new Pen(Separator);
-                g.DrawLine(pen, left, y, left + width, y);
-            }
-
-            y += Scale(8);
-            int keyWidth = fields.Max(f =>
-                TextRenderer.MeasureText(g, f.Key, _smallFont, new Size(int.MaxValue, int.MaxValue), MeasureLineFlags).Width) + Scale(12);
-            keyWidth = Math.Min(keyWidth, width / 2);
-            foreach ((string key, string value) in fields)
-            {
-                int lineTop = y;
-                if (draw)
-                {
-                    // Align the smaller key font with the first line of the value.
-                    int offset = (_textFont.Height - _smallFont.Height) / 2;
-                    TextRenderer.DrawText(g, key, _smallFont,
-                        new Rectangle(left, lineTop + offset, keyWidth, _smallFont.Height), DimForeground, LineFlags);
-                }
-
-                y += DrawWrapped(g, draw, value, _textFont, Foreground, left + keyWidth, lineTop, width - keyWidth);
-                y += Scale(3);
-            }
-        }
-
-        // Longer explanation block.
-        if (card.SectionText is { Length: > 0 } section)
-        {
-            y += Scale(6);
-            if (card.SectionTitle is { Length: > 0 } sectionTitle)
-            {
-                if (draw)
-                {
-                    TextRenderer.DrawText(g, sectionTitle.ToUpperInvariant(), _sectionFont,
-                        new Rectangle(left, y, width, _sectionFont.Height), DimForeground, LineFlags);
-                }
-
-                y += _sectionFont.Height + Scale(3);
-            }
-
-            y += DrawWrapped(g, draw, section, _textFont, Foreground, left, y, width);
-        }
-
-        if (card.Hint is { Length: > 0 } hint)
-        {
-            y += Scale(10);
-            y += DrawWrapped(g, draw, hint, _smallFont, DimForeground, left, y, width);
-        }
-
-        return y + padding - origin.Y;
-    }
-
-    private static int DrawWrapped(Graphics g, bool draw, string text, Font font, Color color, int x, int y, int width)
-    {
-        Size size = TextRenderer.MeasureText(g, text, font, new Size(width, int.MaxValue), WrapFlags);
-        if (draw)
-        {
-            TextRenderer.DrawText(g, text, font, new Rectangle(x, y, width, size.Height), color, WrapFlags);
-        }
-
-        return size.Height;
-    }
-
-    private static Color ContrastingText(Color background)
-    {
-        double luminance = (0.299 * background.R + 0.587 * background.G + 0.114 * background.B) / 255;
-        return luminance > 0.6 ? Color.FromArgb(30, 30, 30) : Color.White;
-    }
-
-    private static System.Drawing.Drawing2D.GraphicsPath RoundedRectangle(Rectangle r, int radius)
-    {
-        int d = Math.Max(1, radius * 2);
-        var path = new System.Drawing.Drawing2D.GraphicsPath();
-        path.AddArc(r.Left, r.Top, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
-
-    private void CreateFonts()
-    {
-        _titleFont = new Font("Segoe UI Semibold", 10.5F);
-        _textFont = new Font("Segoe UI", 9F);
-        _smallFont = new Font("Segoe UI", 8.25F);
-        _sectionFont = new Font("Segoe UI Semibold", 7.5F);
-    }
-
-    private void DisposeFonts()
-    {
-        _titleFont.Dispose();
-        _textFont.Dispose();
-        _smallFont.Dispose();
-        _sectionFont.Dispose();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
         _shownSignature = null;   // re-measure on the next ShowCard
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            DisposeFonts();
-        }
-
-        base.Dispose(disposing);
     }
 }

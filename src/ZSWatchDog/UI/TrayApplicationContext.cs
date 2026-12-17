@@ -71,6 +71,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var exitItem = new ToolStripMenuItem("Ukončiť ZSWatchDog", null, (_, _) => ExitApplication());
 
         _menu = new ContextMenuStrip();
+        Theme.StyleMenu(_menu);
         _menu.Items.AddRange(
         [
             _statusItem,

@@ -30,11 +30,12 @@ internal sealed class FloatingWidgetForm : Form
     private const int MaxCompactBadges = 20;    // more badges scroll with the mouse wheel
     private const int ToggleHit = -2;           // hover "row" of the collapse / expand arrow
 
-    private static readonly Color Background = Color.FromArgb(32, 32, 36);
-    private static readonly Color Border = Color.FromArgb(80, 80, 90);
-    private static readonly Color Foreground = Color.FromArgb(235, 235, 235);
-    private static readonly Color DimForeground = Color.FromArgb(150, 150, 155);
-    private static readonly Color HoverBackground = Color.FromArgb(55, 55, 62);
+    // Colours of the global theme (UI/Theme.cs).
+    private static Color Background => Theme.Current.Background;
+    private static Color Border => Theme.Current.Border;
+    private static Color Foreground => Theme.Current.Foreground;
+    private static Color DimForeground => Theme.Current.DimForeground;
+    private static Color HoverBackground => Theme.Current.Hover;
 
     private readonly System.ComponentModel.Container components = new();
     private readonly InfoPopupForm _infoPopup;
@@ -51,7 +52,7 @@ internal sealed class FloatingWidgetForm : Form
     private List<(Rectangle Bounds, int Row)> _compactHits = [];
     private bool _suppressSnap;
     private List<WidgetRow> _rows =
-        [new("Zisťujem stav…", Color.Gray, new InfoCard("Zisťujem stav Zscaleru…", Color.Gray, Summary: "Prvá kontrola ešte neskončila."), null, Dim: true)];
+        [new("Zisťujem stav…", Theme.Current.StatusUnknown, new InfoCard("Zisťujem stav Zscaleru…", Theme.Current.StatusUnknown, Summary: "Prvá kontrola ešte neskončila."), null, Dim: true)];
     private int _hoverIndex = -1;           // index into _rows
     private int _scrollOffset;              // first scrollable row shown
     private Point _dragStartCursor;
@@ -110,7 +111,7 @@ internal sealed class FloatingWidgetForm : Form
         AutoScaleMode = AutoScaleMode.None;   // sizes are computed from DeviceDpi in RecalculateSize
         BackColor = Background;
         ForeColor = Foreground;
-        Font = new Font("Segoe UI", 9F);
+        Font = new Font(Theme.FontFamilyName, 9F);
         Opacity = 0.92;
         DoubleBuffered = true;
         SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
@@ -215,8 +216,8 @@ internal sealed class FloatingWidgetForm : Form
         // 2) Counts.
         if (snapshot.Targets.Count == 0)
         {
-            rows.Add(new WidgetRow("Žiadne sledované ciele", Color.Gray,
-                new InfoCard("Žiadne sledované ciele", Color.Gray,
+            rows.Add(new WidgetRow("Žiadne sledované ciele", Theme.Current.StatusUnknown,
+                new InfoCard("Žiadne sledované ciele", Theme.Current.StatusUnknown,
                     Summary: "Ciele pridáte v Nastaveniach (pravé tlačidlo → Nastavenia a zoznam domén...)."),
                 null, Dim: true));
             return rows;
@@ -231,7 +232,7 @@ internal sealed class FloatingWidgetForm : Form
             Color.Empty,
             new InfoCard(
                 $"Ciele v zozname: {snapshot.Targets.Count}",
-                Color.Gray,
+                Theme.Current.StatusUnknown,
                 Summary: $"Aktívne spojenie má {snapshot.Targets.Count(t => t.ConnectionCount > 0)} z nich.",
                 Fields:
                 [
@@ -338,7 +339,7 @@ internal sealed class FloatingWidgetForm : Form
     }
 
     /// <summary>Headline of the widget: what the Zscaler state means for the user, not the traffic-light colour.</summary>
-    private static string StatusTitle(ZscalerStatus? status) => status switch
+    internal static string StatusTitle(ZscalerStatus? status) => status switch
     {
         ZscalerStatus.Red => "Zscaler sleduje prevádzku",
         ZscalerStatus.Yellow => "Zscaler čiastočne zapnutý",
@@ -346,7 +347,7 @@ internal sealed class FloatingWidgetForm : Form
         _ => "Zisťujem stav Zscaleru…",
     };
 
-    private static string StatusExplanation(ZscalerStatus? status) => status switch
+    internal static string StatusExplanation(ZscalerStatus? status) => status switch
     {
         ZscalerStatus.Red =>
             "Zscaler beží a prevádzka tohto počítača ide cez jeho tunel." + Environment.NewLine +
@@ -383,22 +384,10 @@ internal sealed class FloatingWidgetForm : Form
         _ => 3,
     };
 
-    private static Color StatusColor(ZscalerStatus? status) => status switch
-    {
-        ZscalerStatus.Red => Color.Crimson,
-        ZscalerStatus.Yellow => Color.Gold,
-        ZscalerStatus.Green => Color.LimeGreen,
-        _ => Color.Gray,
-    };
+    private static Color StatusColor(ZscalerStatus? status) => Theme.Current.StatusColor(status);
 
     /// <summary>Same meaning as the tray icon: red = Zscaler sees the traffic, green = it bypasses Zscaler.</summary>
-    private static Color RouteColor(TargetRoute route) => route switch
-    {
-        TargetRoute.ThroughTunnel => Color.Crimson,
-        TargetRoute.OutsideTunnel => Color.LimeGreen,
-        TargetRoute.Intercepted => Color.MediumOrchid,
-        _ => Color.DarkOrange,
-    };
+    private static Color RouteColor(TargetRoute route) => Theme.Current.RouteColor(route);
 
     private int Scale(int logical) => (int)Math.Round(logical * DeviceDpi / 96.0);
 
@@ -892,7 +881,7 @@ internal sealed class FloatingWidgetForm : Form
 
     private InfoCard ToggleInfo => new(
         _compact ? "Rozbaliť na zoznam cieľov" : "Zbaliť na kompaktný pás",
-        Color.Gray,
+        Theme.Current.StatusUnknown,
         Summary: _compact
             ? "Zobrazí ciele ako zoznam s názvami a stavom."
             : "Ciele sa zobrazia ako krúžky s iniciálami. Pri ľavom alebo pravom okraji obrazovky sa pás otočí na výšku.");
