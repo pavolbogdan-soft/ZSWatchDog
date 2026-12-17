@@ -10,6 +10,10 @@
 ## Komunikácia
 - Odpovedaj po slovensky.
 
+## Postup pri novej funkcii
+- Novú funkciu začínaj UI prototypom (klikateľné obrazovky, pokojne s natvrdo zadanými dátami), aby Pavol videl, čo robíme. Logiku a testy dopĺňaj až potom, nie logiku bez UI.
+- Pri delení epicu na PR ide UI prototyp ako prvý; k PR pridaj screenshoty.
+
 ## Projekt
 - .NET 8 Windows Forms tray aplikácia, solution `ZSWatchDog.sln`, projekt `src/ZSWatchDog`.
 - Žiadne externé NuGet balíčky ani `.ico` súbory.

@@ -7,13 +7,17 @@ namespace ZSWatchDog.UI;
 /// <summary>
 /// Read-only list of the detection history (newest first) with a filter by target and by event kind.
 /// The last column shows why the target got its route (entries from before v1.7.0 have none).
-/// A details panel below the list shows the whole selected entry, with the reason split into one line per part.
+/// A details card below the list (same style as the widget's info bubble) shows the whole selected entry,
+/// with the reason split into one line per part.
 /// Updates itself when <see cref="DetectionHistoryService.Changed"/> fires.
 /// </summary>
 internal sealed class DetectionHistoryForm : Form
 {
     /// <summary>Rows shown at most, so a long history does not slow the window down.</summary>
     private const int MaxShownRows = 5_000;
+
+    private const int RouteColumn = 3;
+    private const int ZscalerColumn = 5;
 
     private const string AllTargets = "Všetky ciele";
     private const string ZscalerOnly = "(len stav Zscaleru)";
@@ -28,16 +32,14 @@ internal sealed class DetectionHistoryForm : Form
     ];
 
     private readonly DetectionHistoryService _history;
-    private readonly ComboBox _targetCombo;
-    private readonly ComboBox _kindCombo;
-    private readonly ListView _listView;
+    private readonly ThemedComboBox _targetCombo;
+    private readonly ThemedComboBox _kindCombo;
+    private readonly ThemedListView _listView;
     private readonly Label _footerLabel;
     private readonly Label _disabledLabel;
-    private readonly TextBox _fieldsBox;
-    private readonly TextBox _reasonBox;
-    private readonly Label _reasonLabel;
+    private readonly InfoCardView _detailsCard;
     private readonly SplitContainer _split;
-    private readonly GroupBox _detailsGroup;
+    private readonly Panel _detailsPanel;
 
     /// <summary>The user dragged the splitter; from then on the details panel keeps the height they chose.</summary>
     private bool _userSizedDetails;
@@ -46,8 +48,7 @@ internal sealed class DetectionHistoryForm : Form
 
     /// <summary>Set after <see cref="Form.Load"/>: the panel is sized only once every control has its handle.</summary>
     private bool _loaded;
-    private readonly Font _monoFont = new(FontFamily.GenericMonospace, 9F);
-    private readonly ToolTip _toolTip = new();
+    private readonly ToolTip _toolTip = Theme.StyleToolTip(new ToolTip());
 
     /// <summary>All entries matching the current filter (oldest first), not capped by <see cref="MaxShownRows"/>.</summary>
     private List<DetectionHistoryEntry> _matching = [];
@@ -67,24 +68,24 @@ internal sealed class DetectionHistoryForm : Form
         AutoScaleDimensions = new SizeF(96F, 96F);
         ClientSize = new Size(1180, 680);
         MinimumSize = new Size(560, 400);
-        Padding = new Padding(10);
+        Padding = new Padding(Theme.Padding);
 
         var filters = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             WrapContents = true,
-            Padding = new Padding(0, 0, 0, 8),
+            Padding = new Padding(0, 0, 0, Theme.Gap),
         };
-        _targetCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-        _kindCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+        _targetCombo = new ThemedComboBox { Width = 220 };
+        _kindCombo = new ThemedComboBox { Width = 180 };
         _kindCombo.Items.AddRange(KindFilters.Select(f => (object)f.Text).ToArray());
         _kindCombo.SelectedIndex = 0;
         filters.Controls.AddRange(
         [
-            CreateLabel("Cieľ:"),
+            Theme.CreateFieldLabel("Cieľ:"),
             _targetCombo,
-            CreateLabel("Udalosť:"),
+            Theme.CreateFieldLabel("Udalosť:", new Padding(Theme.Padding, 7, 3, 3)),
             _kindCombo,
         ]);
 
@@ -92,19 +93,16 @@ internal sealed class DetectionHistoryForm : Form
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            ForeColor = SystemColors.GrayText,
-            Padding = new Padding(0, 0, 0, 6),
+            ForeColor = Theme.Current.Warning,
+            Padding = new Padding(0, 0, 0, Theme.Gap),
             Text = "História je vypnutá (Nastavenia → Uchovať históriu detekcií = 0 dní). Nové udalosti sa nezaznamenávajú.",
         };
 
-        _listView = new ListView
+        _listView = new ThemedListView
         {
             Dock = DockStyle.Fill,
-            View = View.Details,
-            FullRowSelect = true,
-            GridLines = true,
-            HeaderStyle = ColumnHeaderStyle.Nonclickable,
             MultiSelect = true,
+            AccentColumn = RouteColumn,
         };
         _listView.Columns.Add("Čas", 140);
         _listView.Columns.Add("Cieľ", 180);
@@ -116,31 +114,18 @@ internal sealed class DetectionHistoryForm : Form
         _listView.ShowItemToolTips = true;
         _listView.SelectedIndexChanged += (_, _) => ShowDetails();
 
-        // Details: fields on the left, the reason (the longest part) on the right over the rest of the width.
-        _fieldsBox = CreateDetailsBox(_monoFont, ScrollBars.None);
-        _reasonBox = CreateDetailsBox(Font, ScrollBars.Vertical);
-        _reasonLabel = new Label { Text = "Dôvod", AutoSize = true, Margin = new Padding(3, 0, 3, 2) };
-        var details = new TableLayoutPanel
+        // Details: the selected entry as a card; fields on the left and the reason on the right when it is wide enough.
+        _detailsCard = new InfoCardView
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 2,
-            RowCount = 2,
+            Placeholder = "Kliknite na záznam v zozname.",
         };
-        details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
-        details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60F));
-        details.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        details.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-        details.Controls.Add(new Label { Text = "Záznam", AutoSize = true, Margin = new Padding(3, 0, 3, 2) }, 0, 0);
-        details.Controls.Add(_reasonLabel, 1, 0);
-        details.Controls.Add(_fieldsBox, 0, 1);
-        details.Controls.Add(_reasonBox, 1, 1);
-        _detailsGroup = new GroupBox
-        {
-            Text = "Detail vybraného záznamu",
-            Dock = DockStyle.Fill,
-            Padding = new Padding(6, 4, 6, 6),
-        };
-        _detailsGroup.Controls.Add(details);
+        Label detailsHeading = Theme.CreateSectionLabel("Detail vybraného záznamu");
+        detailsHeading.Dock = DockStyle.Top;
+        detailsHeading.Padding = new Padding(0, 0, 0, Theme.Gap);
+        _detailsPanel = new Panel { Dock = DockStyle.Fill };
+        _detailsPanel.Controls.Add(_detailsCard);
+        _detailsPanel.Controls.Add(detailsHeading);
 
         _split = new SplitContainer
         {
@@ -148,9 +133,10 @@ internal sealed class DetectionHistoryForm : Form
             Orientation = Orientation.Horizontal,
             FixedPanel = FixedPanel.Panel2,
             Panel1MinSize = 100,
+            SplitterWidth = Theme.Padding,
         };
-        _split.Panel1.Controls.Add(_listView);
-        _split.Panel2.Controls.Add(_detailsGroup);
+        _split.Panel1.Controls.Add(Theme.Frame(_listView));
+        _split.Panel2.Controls.Add(_detailsPanel);
         _split.SplitterMoving += (_, _) => _userSizedDetails = true;
         _split.SizeChanged += (_, _) => FitDetails();
 
@@ -159,11 +145,13 @@ internal sealed class DetectionHistoryForm : Form
             Dock = DockStyle.Bottom,
             AutoSize = true,
             ColumnCount = 2,
-            Padding = new Padding(0, 8, 0, 0),
+            Padding = new Padding(0, Theme.Gap, 0, 0),
         };
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        _footerLabel = new Label { AutoSize = true, Anchor = AnchorStyles.Left, AutoEllipsis = true };
+        _footerLabel = Theme.CreateHintLabel();
+        _footerLabel.Anchor = AnchorStyles.Left;
+        _footerLabel.AutoEllipsis = true;
         var buttons = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.RightToLeft,
@@ -191,6 +179,7 @@ internal sealed class DetectionHistoryForm : Form
         Controls.Add(bottom);
         Controls.Add(_disabledLabel);
         Controls.Add(filters);
+        Theme.Apply(this);
 
         RefreshTargets(target);
         _targetCombo.SelectedIndexChanged += (_, _) => RefreshList();
@@ -220,7 +209,6 @@ internal sealed class DetectionHistoryForm : Form
         {
             _history.Changed -= OnHistoryChanged;
             _toolTip.Dispose();
-            _monoFont.Dispose();
         }
 
         base.Dispose(disposing);
@@ -330,7 +318,7 @@ internal sealed class DetectionHistoryForm : Form
         _footerLabel.Text = $"{shown} (spolu {_history.Entries.Count}). Súbor: {_history.HistoryFilePath}";
     }
 
-    private static ListViewItem CreateItem(DetectionHistoryEntry entry)
+    private ListViewItem CreateItem(DetectionHistoryEntry entry)
     {
         var item = new ListViewItem(entry.At.ToString("yyyy-MM-dd HH:mm:ss")) { Tag = entry };
         item.SubItems.Add(entry.Target ?? "Zscaler");
@@ -341,85 +329,90 @@ internal sealed class DetectionHistoryForm : Form
         item.SubItems.Add(entry.Note ?? "–");
         item.ToolTipText = entry.Note ?? string.Empty;
 
-        // Highlight what went through the tunnel, the case the app warns about.
-        if (entry.Route == TargetRoute.ThroughTunnel ||
-            (entry.Kind == DetectionHistoryKind.ZscalerStatusChange && entry.Zscaler == ZscalerStatus.Red))
+        // The state as a stripe and coloured text: the route of a target, the new state of Zscaler.
+        if (entry.Kind == DetectionHistoryKind.ZscalerStatusChange)
         {
-            item.ForeColor = Color.Firebrick;
+            _listView.SetAccent(item, Theme.Current.StatusColor(entry.Zscaler), ZscalerColumn);
         }
-        else if (entry.Route == TargetRoute.Intercepted)
+        else if (entry.Route is { } route)
         {
-            item.ForeColor = Color.DarkOrchid;
+            _listView.SetAccent(item, Theme.Current.RouteColor(route));
         }
-        else if (entry.Kind == DetectionHistoryKind.Baseline && entry.ConnectionCount == 0)
+
+        if (entry.Kind == DetectionHistoryKind.Baseline && entry.ConnectionCount == 0)
         {
-            item.ForeColor = SystemColors.GrayText;
+            item.ForeColor = Theme.Current.DisabledForeground;
         }
 
         return item;
     }
 
-    private static TextBox CreateDetailsBox(Font font, ScrollBars scrollBars) => new()
+    /// <summary>The selected entry as a card in the info bubble's style.</summary>
+    internal static InfoCard CreateCard(DetectionHistoryEntry entry, int selectedCount = 1)
     {
-        Dock = DockStyle.Fill,
-        Multiline = true,
-        ReadOnly = true,
-        WordWrap = true,
-        ScrollBars = scrollBars,
-        BackColor = SystemColors.Window,
-        Font = font,
-    };
+        bool zscaler = entry.Kind == DetectionHistoryKind.ZscalerStatusChange;
+        ThemePalette palette = Theme.Current;
+        var fields = new List<KeyValuePair<string, string>>
+        {
+            new("Čas", entry.At.ToString("yyyy-MM-dd HH:mm:ss")),
+            new("Udalosť", entry.EventText),
+        };
+        if (!zscaler)
+        {
+            fields.Add(new("Trasa", entry.RouteText));
+            fields.Add(new("Spojenia", entry.ConnectionCount.ToString()));
+        }
 
-    /// <summary>Shows the focused (or first) selected entry in the details panel.</summary>
+        fields.Add(new("Zscaler", entry.ZscalerText));
+        if (selectedCount > 1)
+        {
+            fields.Add(new("Výber", $"vybraných {selectedCount}, zobrazený je ten s fokusom"));
+        }
+
+        return new InfoCard(
+            Title: entry.Target ?? "Zscaler",
+            Accent: zscaler
+                ? palette.StatusColor(entry.Zscaler)
+                : entry.Route is { } route ? palette.RouteColor(route) : palette.StatusUnknown,
+            Badge: zscaler ? entry.Zscaler.ToShortText() : entry.Route?.ToDisplayText(),
+            Summary: zscaler
+                ? $"Stav Zscaleru sa zmenil: {entry.ZscalerText}."
+                : entry.Route is { } r ? Capitalize(RouteMeaning(r)) + "." : null,
+            Fields: fields,
+            SectionTitle: zscaler ? "Indikátory stavu Zscaleru" : "Dôvod zaradenia",
+            SectionText: FormatReason(entry),
+            Hint: "Ctrl+C alebo pravé tlačidlo skopíruje záznam ako text.");
+    }
+
+    private static string Capitalize(string text) =>
+        text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+
+    /// <summary>Shows the focused (or first) selected entry in the details card.</summary>
     private void ShowDetails()
     {
         ListViewItem? item = _listView.FocusedItem is { Selected: true } focused
             ? focused
             : _listView.SelectedItems.Cast<ListViewItem>().FirstOrDefault();
-        string fields;
-        string reason;
-        string reasonLabel = "Dôvod";
         if (item?.Tag is DetectionHistoryEntry entry)
         {
-            fields = FormatFields(entry, _listView.SelectedItems.Count);
-            reason = FormatReason(entry);
-            if (entry.Kind == DetectionHistoryKind.ZscalerStatusChange)
-            {
-                reasonLabel = "Indikátory stavu Zscaleru";
-            }
+            int count = _listView.SelectedItems.Count;
+            _detailsCard.Card = CreateCard(entry, count);
+            _detailsCard.CopyText = FormatFields(entry, count) + Environment.NewLine + Environment.NewLine +
+                                    (entry.Kind == DetectionHistoryKind.ZscalerStatusChange ? "Indikátory stavu Zscaleru:" : "Dôvod:") +
+                                    Environment.NewLine + FormatReason(entry);
         }
         else
         {
-            fields = "Kliknite na záznam v zozname.";
-            reason = string.Empty;
+            _detailsCard.Card = null;
+            _detailsCard.CopyText = null;
         }
 
-        SetText(_fieldsBox, fields);
-        SetText(_reasonBox, reason);
-        _reasonLabel.Text = reasonLabel;
         FitDetails();
     }
 
-    /// <summary>Height the text of a details box needs at its current width.</summary>
-    private static int TextHeight(TextBox box)
-    {
-        if (box.Text.Length == 0)
-        {
-            return 0;
-        }
-
-        // Measured a little narrower than the box, so that the margins and a possible scroll bar fit.
-        int width = Math.Max(20, box.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 6);
-        Size size = TextRenderer.MeasureText(
-            box.Text, box.Font, new Size(width, int.MaxValue),
-            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix);
-        return size.Height + 6;
-    }
-
     /// <summary>
-    /// Sizes the details panel to its content: all record fields are always visible, the reason grows with them
-    /// up to half of the window; a longer reason scrolls. (ScrollBars are fixed: changing them at run time
-    /// recreates the TextBox handle, which failed while the form was being laid out.) Once the user drags the splitter, their height is kept.
+    /// Sizes the details card to its content, up to 60 % of the list area; a longer card scrolls.
+    /// Once the user drags the splitter, their height is kept.
     /// </summary>
     private void FitDetails()
     {
@@ -433,9 +426,8 @@ internal sealed class DetectionHistoryForm : Form
         {
             if (!_userSizedDetails)
             {
-                int chrome = _detailsGroup.Height - _fieldsBox.Height;
-                int halfWindow = _split.Height / 2;
-                int content = Math.Max(TextHeight(_fieldsBox), Math.Min(TextHeight(_reasonBox), halfWindow));
+                int chrome = _detailsPanel.Height - _detailsCard.Height;
+                int content = Math.Min(_detailsCard.ContentHeight, _split.Height * 3 / 5);
                 int wanted = Math.Max(_split.Panel2MinSize, content + chrome);
                 int max = _split.Height - _split.SplitterWidth - _split.Panel1MinSize;
                 int panel2 = Math.Min(wanted, Math.Max(_split.Panel2MinSize, max));
@@ -449,14 +441,6 @@ internal sealed class DetectionHistoryForm : Form
         finally
         {
             _fitting = false;
-        }
-    }
-
-    private static void SetText(TextBox box, string text)
-    {
-        if (box.Text != text)
-        {
-            box.Text = text;
         }
     }
 
@@ -557,11 +541,4 @@ internal sealed class DetectionHistoryForm : Form
             Debug.WriteLine($"ZSWatchDog: failed to open history folder: {ex}");
         }
     }
-
-    private static Label CreateLabel(string text) => new()
-    {
-        Text = text,
-        AutoSize = true,
-        Margin = new Padding(3, 7, 3, 3),
-    };
 }
