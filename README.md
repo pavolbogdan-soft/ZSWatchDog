@@ -173,7 +173,7 @@ Balíček sa vytvára skriptom `installer/build.ps1`:
 ## Verzie a releasy
 
 - Verzia je v `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj`.
-- Každý PR musí verziu zvýšiť oproti `main` (štandardne minor: 1.1.0 → 1.2.0). Kontroluje to CI job `version` (`installer/check-version.ps1`).
+- Každý PR musí verziu zvýšiť oproti `main` (štandardne patch: 1.1.0 → 1.1.1, nová funkcia = minor: 1.2.0, breaking change = major: 2.0.0). Kontroluje to CI job `version` (`installer/check-version.ps1`).
 - Po merge do `main` CI zbuildí a otestuje inštalátor a vytvorí GitHub Release `vX.Y.Z` so setup.exe a oboma ZIPmi. Ponechajú sa len posledné dva releasy (aktuálny + predchádzajúci), staršie sa aj s tagom zmažú.
 
 ## Build
