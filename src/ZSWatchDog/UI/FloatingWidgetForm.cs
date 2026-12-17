@@ -1,5 +1,4 @@
 using System.Drawing.Drawing2D;
-using System.Text;
 using ZSWatchDog.Models;
 
 namespace ZSWatchDog.UI;
@@ -22,7 +21,6 @@ internal sealed class FloatingWidgetForm : Form
     private const int BaseDot = 10;
     private const int MaxVisibleTargetRows = 12;
     private const int FixedRows = 2;            // Zscaler line and counts line never scroll
-    private const int TooltipDurationMilliseconds = 30_000;
     private const int BaseToggle = 16;          // size of the collapse / expand arrow in the list
     private const int CompactPadding = 3;       // compact strip: as thin as possible to sit at a screen edge
     private const int CompactBadge = 18;        // compact strip: diameter of a target badge
@@ -39,7 +37,7 @@ internal sealed class FloatingWidgetForm : Form
     private static readonly Color HoverBackground = Color.FromArgb(55, 55, 62);
 
     private readonly System.ComponentModel.Container components = new();
-    private readonly ToolTip _toolTip;
+    private readonly InfoPopupForm _infoPopup;
     private readonly Action<string?> _activateRequested;
     private readonly Action<Point, bool> _moved;
     private readonly Action<bool> _compactChanged;
@@ -52,10 +50,10 @@ internal sealed class FloatingWidgetForm : Form
     private int _compactOffset;             // first badge shown in compact mode
     private List<(Rectangle Bounds, int Row)> _compactHits = [];
     private bool _suppressSnap;
-    private List<WidgetRow> _rows = [new("Zisťujem stav…", Color.Gray, "Prvá kontrola ešte neskončila.", null, Dim: true)];
+    private List<WidgetRow> _rows =
+        [new("Zisťujem stav…", Color.Gray, new InfoCard("Zisťujem stav Zscaleru…", Color.Gray, Summary: "Prvá kontrola ešte neskončila."), null, Dim: true)];
     private int _hoverIndex = -1;           // index into _rows
     private int _scrollOffset;              // first scrollable row shown
-    private string? _shownTooltip;
     private Point _dragStartCursor;
     private Point _dragStartLocation;
     private bool _mouseDown;
@@ -64,7 +62,7 @@ internal sealed class FloatingWidgetForm : Form
     /// <summary>One painted line of the widget.</summary>
     /// <param name="Text">Main text.</param>
     /// <param name="Dot">Colour of the dot in front of the text.</param>
-    /// <param name="Tooltip">Details shown when hovering the row.</param>
+    /// <param name="Info">Details shown in the info bubble when hovering the row.</param>
     /// <param name="Target">Target name, when the row belongs to one target.</param>
     /// <param name="Dim">Draw the text in a dimmed colour.</param>
     /// <param name="Counts">
@@ -74,7 +72,7 @@ internal sealed class FloatingWidgetForm : Form
     private sealed record WidgetRow(
         string Text,
         Color Dot,
-        string Tooltip,
+        InfoCard Info,
         string? Target,
         bool Dim = false,
         (int Through, int Outside, int Undetermined, int Intercepted)? Counts = null,
@@ -120,12 +118,8 @@ internal sealed class FloatingWidgetForm : Form
         _boldFont = new Font(Font, FontStyle.Bold);
         _badgeFont = new Font(Font.FontFamily, 6.5F, FontStyle.Bold);
         _badgeHoverFont = new Font(Font.FontFamily, 8F, FontStyle.Bold);
-        _toolTip = new ToolTip(components)
-        {
-            ShowAlways = true,     // the widget is never the active window
-            UseAnimation = false,
-            UseFading = false,
-        };
+        // Owned by the widget: Windows keeps an owned window above its owner, so the bubble is never covered.
+        _infoPopup = new InfoPopupForm { Owner = this };
 
         RecalculateSize();
     }
@@ -177,7 +171,7 @@ internal sealed class FloatingWidgetForm : Form
         KeepOnTop();
         Invalidate();
 
-        // The rows may have moved; keep the tooltip of the row under the cursor current.
+        // The rows may have moved; keep the bubble of the item under the cursor current.
         if (_hoverIndex >= 0 && !_dragging)
         {
             RefreshHover();
@@ -193,37 +187,38 @@ internal sealed class FloatingWidgetForm : Form
         string time = snapshot.TakenAt == DateTime.MinValue ? "–" : snapshot.TakenAt.ToString("HH:mm:ss");
 
         // 1) Zscaler state.
-        var header = new StringBuilder();
-        header.AppendLine(StatusExplanation(status?.Status));
-        header.AppendLine();
+        var headerFields = new List<KeyValuePair<string, string>>();
         if (status is not null)
         {
-            header.AppendLine($"Technicky: {status.Description}");
+            headerFields.Add(new("Technicky", status.Description));
         }
 
         if (status is { Reasons.Count: > 0 })
         {
-            header.AppendLine("Indikátory: " + string.Join(", ", status.Reasons));
+            headerFields.Add(new("Indikátory", string.Join(", ", status.Reasons)));
         }
 
-        header.AppendLine(snapshot.ZscalerAdapter is { } adapter
-            ? $"Virtuálny adaptér Zscaler: {adapter}"
-            : "Virtuálny adaptér Zscaler: nenájdený");
-        header.AppendLine($"Aktualizované: {time}");
-        header.AppendLine();
-        header.Append("Ťahaním presuniete, dvojklik otvorí prehľad, pravé tlačidlo otvorí menu," + Environment.NewLine +
-                      "koliesko myši posúva zoznam cieľov.");
+        headerFields.Add(new("Virtuálny adaptér", snapshot.ZscalerAdapter ?? "nenájdený"));
+        headerFields.Add(new("Aktualizované", time));
         rows.Add(new WidgetRow(
             StatusTitle(status?.Status),
             StatusColor(status?.Status),
-            header.ToString(),
+            new InfoCard(
+                StatusTitle(status?.Status),
+                StatusColor(status?.Status),
+                Badge: status?.Status.ToShortText(),
+                Summary: StatusExplanation(status?.Status),
+                Fields: headerFields,
+                Hint: "Ťahaním presuniete · dvojklik otvorí prehľad · pravé tlačidlo otvorí menu · koliesko myši posúva ciele"),
             Target: null));
 
         // 2) Counts.
         if (snapshot.Targets.Count == 0)
         {
             rows.Add(new WidgetRow("Žiadne sledované ciele", Color.Gray,
-                "Ciele pridáte v Nastaveniach (pravé tlačidlo → Nastavenia a zoznam domén...).", null, Dim: true));
+                new InfoCard("Žiadne sledované ciele", Color.Gray,
+                    Summary: "Ciele pridáte v Nastaveniach (pravé tlačidlo → Nastavenia a zoznam domén...)."),
+                null, Dim: true));
             return rows;
         }
 
@@ -234,12 +229,17 @@ internal sealed class FloatingWidgetForm : Form
         rows.Add(new WidgetRow(
             string.Empty,
             Color.Empty,
-            $"Cieľov v zozname: {snapshot.Targets.Count}" + Environment.NewLine +
-            $"● {RouteLabel(TargetRoute.ThroughTunnel)}: {through} – {RouteExplanation(TargetRoute.ThroughTunnel)}" + Environment.NewLine +
-            $"● {RouteLabel(TargetRoute.OutsideTunnel)}: {outside} – {RouteExplanation(TargetRoute.OutsideTunnel)}" + Environment.NewLine +
-            $"● {RouteLabel(TargetRoute.Intercepted)}: {intercepted} – {RouteExplanation(TargetRoute.Intercepted)}" + Environment.NewLine +
-            $"● {RouteLabel(TargetRoute.Undetermined)}: {undetermined} – {RouteExplanation(TargetRoute.Undetermined)}" + Environment.NewLine +
-            $"Aktívne spojenie má {snapshot.Targets.Count(t => t.ConnectionCount > 0)} z nich.",
+            new InfoCard(
+                $"Ciele v zozname: {snapshot.Targets.Count}",
+                Color.Gray,
+                Summary: $"Aktívne spojenie má {snapshot.Targets.Count(t => t.ConnectionCount > 0)} z nich.",
+                Fields:
+                [
+                    new($"{RouteLabel(TargetRoute.ThroughTunnel)}: {through}", RouteExplanation(TargetRoute.ThroughTunnel)),
+                    new($"{RouteLabel(TargetRoute.Intercepted)}: {intercepted}", RouteExplanation(TargetRoute.Intercepted)),
+                    new($"{RouteLabel(TargetRoute.OutsideTunnel)}: {outside}", RouteExplanation(TargetRoute.OutsideTunnel)),
+                    new($"{RouteLabel(TargetRoute.Undetermined)}: {undetermined}", RouteExplanation(TargetRoute.Undetermined)),
+                ]),
             Target: null,
             Counts: (through, outside, undetermined, intercepted)));
 
@@ -264,65 +264,44 @@ internal sealed class FloatingWidgetForm : Form
         return rows;
     }
 
-    private static string DescribeTarget(TargetObservation target, IReadOnlyDictionary<string, TargetRouteChange> lastChanges)
+    private static InfoCard DescribeTarget(TargetObservation target, IReadOnlyDictionary<string, TargetRouteChange> lastChanges)
     {
-        var text = new StringBuilder();
-        text.AppendLine(target.Target);
-        text.AppendLine($"Stav: {RouteLabel(target.Route)} – {RouteExplanation(target.Route)}");
-        text.AppendLine(target.ConnectionCount > 0
-            ? $"Spojenia: {target.ConnectionCount}"
-            : "Spojenia: žiadne (trasa podľa DNS a smerovacej tabuľky)");
+        var fields = new List<KeyValuePair<string, string>>
+        {
+            new("Spojenia", target.ConnectionCount > 0
+                ? target.ConnectionCount.ToString()
+                : "žiadne (stav podľa DNS a smerovacej tabuľky)"),
+        };
         if (target.Adapters.Count > 0)
         {
-            text.AppendLine($"Adaptér: {string.Join(", ", target.Adapters)}");
+            fields.Add(new("Adaptér", string.Join(", ", target.Adapters)));
         }
 
         if (target.Addresses.Count > 0)
         {
-            text.AppendLine($"IP adresy: {string.Join(", ", target.Addresses)}");
+            fields.Add(new("IP adresy", string.Join(", ", target.Addresses)));
         }
 
         if (lastChanges.TryGetValue(target.Target, out TargetRouteChange? change))
         {
-            text.AppendLine($"Posledná zmena trasy: {change.At:HH:mm:ss} {change.Transition}");
+            fields.Add(new("Posledná zmena", $"{change.At:HH:mm:ss}  {change.Transition}"));
         }
 
-        if (!string.IsNullOrWhiteSpace(target.Note))
-        {
-            text.AppendLine();
-            text.AppendLine("Dôvod zaradenia:");
-            text.AppendLine(WrapText(target.Note, 70));
-        }
-
-        text.AppendLine();
-        text.Append("Dvojklik otvorí históriu detekcií tohto cieľa.");
-        return text.ToString();
+        return new InfoCard(
+            target.Target,
+            RouteColor(target.Route),
+            Badge: target.ConnectionCount > 0
+                ? $"{RouteLabel(target.Route)} · {target.ConnectionCount}"
+                : RouteLabel(target.Route),
+            Summary: Capitalize(RouteExplanation(target.Route)) + ".",
+            Fields: fields,
+            SectionTitle: "Dôvod zaradenia",
+            SectionText: string.IsNullOrWhiteSpace(target.Note) ? null : target.Note,
+            Hint: "Dvojklik otvorí históriu detekcií tohto cieľa.");
     }
 
-    /// <summary>Breaks a long note into lines so the tooltip does not span the whole screen.</summary>
-    private static string WrapText(string text, int width)
-    {
-        var result = new StringBuilder();
-        int lineLength = 0;
-        foreach (string word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (lineLength > 0 && lineLength + 1 + word.Length > width)
-            {
-                result.AppendLine();
-                lineLength = 0;
-            }
-            else if (lineLength > 0)
-            {
-                result.Append(' ');
-                lineLength++;
-            }
-
-            result.Append(word);
-            lineLength += word.Length;
-        }
-
-        return result.ToString();
-    }
+    private static string Capitalize(string text) =>
+        text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
 
     /// <summary>
     /// Two letters for a compact badge: the first two letters of a single name (<c>youtube.com</c> → "Yo"),
@@ -891,13 +870,9 @@ internal sealed class FloatingWidgetForm : Form
         {
             SetHover(index);
         }
-        else if (index >= 0)
+        else if (index >= 0 || index == ToggleHit)
         {
-            ShowTooltip(_rows[index].Tooltip);   // same row, maybe new text
-        }
-        else if (index == ToggleHit)
-        {
-            ShowTooltip(ToggleTooltip);
+            ShowInfo(index);   // same item, maybe new content or position
         }
     }
 
@@ -907,8 +882,7 @@ internal sealed class FloatingWidgetForm : Form
         Invalidate();
         if (index >= 0 || index == ToggleHit)
         {
-            _shownTooltip = null;   // new row: show again at the cursor
-            ShowTooltip(index == ToggleHit ? ToggleTooltip : _rows[index].Tooltip);
+            ShowInfo(index);
         }
         else
         {
@@ -916,9 +890,12 @@ internal sealed class FloatingWidgetForm : Form
         }
     }
 
-    private string ToggleTooltip => _compact
-        ? "Rozbaliť na zoznam cieľov"
-        : "Zbaliť na kompaktný pás s iniciálami cieľov";
+    private InfoCard ToggleInfo => new(
+        _compact ? "Rozbaliť na zoznam cieľov" : "Zbaliť na kompaktný pás",
+        Color.Gray,
+        Summary: _compact
+            ? "Zobrazí ciele ako zoznam s názvami a stavom."
+            : "Ciele sa zobrazia ako krúžky s iniciálami. Pri ľavom alebo pravom okraji obrazovky sa pás otočí na výšku.");
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
@@ -1086,25 +1063,76 @@ internal sealed class FloatingWidgetForm : Form
         {
             NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            _infoPopup.BringAboveOwner();
         }
     }
 
-    private void ShowTooltip(string text)
+    /// <summary>Shows the info bubble of an item (row, badge or the toggle arrow) at the widget's edge.</summary>
+    private void ShowInfo(int index)
     {
-        if (text == _shownTooltip)
+        if (_dragging || !Visible)
         {
             return;
         }
 
-        _shownTooltip = text;
-        Point client = PointToClient(Cursor.Position);
-        _toolTip.Show(text, this, client.X + Scale(14), client.Y + Scale(18), TooltipDurationMilliseconds);
+        InfoCard card;
+        Rectangle anchor;
+        if (index == ToggleHit)
+        {
+            card = ToggleInfo;
+            anchor = ToggleBounds;
+        }
+        else if (index >= 0 && index < _rows.Count && ItemBounds(index) is { } bounds)
+        {
+            card = _rows[index].Info;
+            anchor = bounds;
+        }
+        else
+        {
+            HideTooltip();
+            return;
+        }
+
+        // The horizontal strip opens the bubble above or below itself, the list and the vertical strip beside.
+        bool beside = !_compact || _vertical;
+        _infoPopup.ShowCard(card, RectangleToScreen(anchor), Bounds, beside);
     }
 
-    private void HideTooltip()
+    /// <summary>Client rectangle of a row (list) or a badge (compact strip), or null when it is scrolled away.</summary>
+    private Rectangle? ItemBounds(int index)
     {
-        _shownTooltip = null;
-        _toolTip.Hide(this);
+        if (_compact)
+        {
+            foreach ((Rectangle bounds, int row) in _compactHits)
+            {
+                if (row == index)
+                {
+                    return bounds;
+                }
+            }
+
+            return null;
+        }
+
+        int slot = index < FixedCount ? index : index - _scrollOffset;
+        if (slot < 0 || slot >= VisibleCount || (index >= FixedCount && slot < FixedCount))
+        {
+            return null;
+        }
+
+        int padding = Scale(BasePadding);
+        return new Rectangle(padding, padding + slot * RowHeight, ClientSize.Width - 2 * padding, RowHeight);
+    }
+
+    private void HideTooltip() => _infoPopup.HideCard();
+
+    protected override void OnMove(EventArgs e)
+    {
+        base.OnMove(e);
+        if (_dragging)
+        {
+            HideTooltip();
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -1112,6 +1140,7 @@ internal sealed class FloatingWidgetForm : Form
         if (disposing)
         {
             components.Dispose();
+            _infoPopup.Dispose();
             _boldFont.Dispose();
             _badgeFont.Dispose();
             _badgeHoverFont.Dispose();
