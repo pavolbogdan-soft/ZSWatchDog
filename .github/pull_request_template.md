@@ -1,16 +1,16 @@
 ## Súvisiace issues
 
 <!--
-Kľúčové slovo musí byť anglicky a každé issue na vlastnom riadku,
-inak ho GitHub po merge do main nezatvorí.
-
-- Task, ktorý tento PR dokončuje:            Closes #N
-- Feature (epic), ak PR dokončuje celý celok: Closes #N
-- Feature (epic), ktorý PR dokončuje len čiastočne: Refs #N (nezatvorí ho)
-- Bug:                                       Fixes #N
+Čísla doplní automaticky workflow „PR issues“ z názvu PR, názvu vetvy
+(napr. feature/43-historia) a commit správ (napr. „Refs #43“):
+- otvorený Task:                              Closes #N
+- Feature (epic), nadradený epic Tasku
+  alebo už zatvorené issue:                   Refs #N
+Ručne dopíš, čo v commitoch nie je, každé na vlastnom riadku.
+Feature (epic), ktorý PR dokončuje celý:      Closes #N (ručne)
+Bug:                                          Fixes #N
+Ak issue nemá zatvoriť, napíš ho ručne ako „Refs #N“.
 -->
-
-Closes #
 
 ## Čo sa mení
 
@@ -24,5 +24,5 @@ Closes #
 ## Kontrolný zoznam
 
 - [ ] `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj` je vyššia ako na `main` (štandardne minor), inak padne check `version`
-- [ ] Všetky dotknuté Tasky (a epic, ak je hotový celý) sú vyššie uvedené cez `Closes #N`
+- [ ] Workflow „PR issues“ doplnil správne Tasky (`Closes #N`); epic, ak je hotový celý, je zatvorený ručne
 - [ ] Žiadne heslá, tokeny ani pracovné údaje v kóde, commitoch ani v popise PR
