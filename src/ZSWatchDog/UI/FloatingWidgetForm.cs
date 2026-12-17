@@ -67,14 +67,17 @@ internal sealed class FloatingWidgetForm : Form
     /// <param name="Tooltip">Details shown when hovering the row.</param>
     /// <param name="Target">Target name, when the row belongs to one target.</param>
     /// <param name="Dim">Draw the text in a dimmed colour.</param>
-    /// <param name="Counts">For the summary row: through / outside / undetermined counts drawn as three coloured dots.</param>
+    /// <param name="Counts">
+    /// For the summary row: through / outside / undetermined / intercepted counts drawn as coloured dots
+    /// (intercepted only when non-zero).
+    /// </param>
     private sealed record WidgetRow(
         string Text,
         Color Dot,
         string Tooltip,
         string? Target,
         bool Dim = false,
-        (int Through, int Outside, int Undetermined)? Counts = null,
+        (int Through, int Outside, int Undetermined, int Intercepted)? Counts = null,
         string? RightText = null);
 
     /// <param name="menu">Context menu shown on right-click (the tray menu).</param>
@@ -227,16 +230,18 @@ internal sealed class FloatingWidgetForm : Form
         int through = snapshot.Count(TargetRoute.ThroughTunnel);
         int outside = snapshot.Count(TargetRoute.OutsideTunnel);
         int undetermined = snapshot.Count(TargetRoute.Undetermined);
+        int intercepted = snapshot.Count(TargetRoute.Intercepted);
         rows.Add(new WidgetRow(
             string.Empty,
             Color.Empty,
             $"Cieľov v zozname: {snapshot.Targets.Count}" + Environment.NewLine +
             $"● {RouteLabel(TargetRoute.ThroughTunnel)}: {through} – {RouteExplanation(TargetRoute.ThroughTunnel)}" + Environment.NewLine +
             $"● {RouteLabel(TargetRoute.OutsideTunnel)}: {outside} – {RouteExplanation(TargetRoute.OutsideTunnel)}" + Environment.NewLine +
+            $"● {RouteLabel(TargetRoute.Intercepted)}: {intercepted} – {RouteExplanation(TargetRoute.Intercepted)}" + Environment.NewLine +
             $"● {RouteLabel(TargetRoute.Undetermined)}: {undetermined} – {RouteExplanation(TargetRoute.Undetermined)}" + Environment.NewLine +
             $"Aktívne spojenie má {snapshot.Targets.Count(t => t.ConnectionCount > 0)} z nich.",
             Target: null,
-            Counts: (through, outside, undetermined)));
+            Counts: (through, outside, undetermined, intercepted)));
 
         // 3) All targets: connected ones first, the risky routes first within each group.
         foreach (TargetObservation target in snapshot.Targets
@@ -379,6 +384,7 @@ internal sealed class FloatingWidgetForm : Form
     {
         TargetRoute.ThroughTunnel => "sledované",
         TargetRoute.OutsideTunnel => "nesledované",
+        TargetRoute.Intercepted => "zachytené",
         _ => "neurčené",
     };
 
@@ -386,14 +392,16 @@ internal sealed class FloatingWidgetForm : Form
     {
         TargetRoute.ThroughTunnel => "ide cez Zscaler tunel, Zscaler ho vidí",
         TargetRoute.OutsideTunnel => "ide priamo, mimo Zscaleru",
+        TargetRoute.Intercepted => "Zscaler spojenie na PC zachytil (vidí ho); či ide do firemného cloudu, sa zistiť nedá",
         _ => "nedá sa zistiť, či ide cez Zscaler",
     };
 
     private static int RouteOrder(TargetRoute route) => route switch
     {
         TargetRoute.ThroughTunnel => 0,
-        TargetRoute.Undetermined => 1,
-        _ => 2,
+        TargetRoute.Intercepted => 1,
+        TargetRoute.Undetermined => 2,
+        _ => 3,
     };
 
     private static Color StatusColor(ZscalerStatus? status) => status switch
@@ -409,6 +417,7 @@ internal sealed class FloatingWidgetForm : Form
     {
         TargetRoute.ThroughTunnel => Color.Crimson,
         TargetRoute.OutsideTunnel => Color.LimeGreen,
+        TargetRoute.Intercepted => Color.MediumOrchid,
         _ => Color.DarkOrange,
     };
 
@@ -758,14 +767,21 @@ internal sealed class FloatingWidgetForm : Form
         _compactChanged(compact);
     }
 
-    private void DrawCounts(Graphics g, Rectangle bounds, (int Through, int Outside, int Undetermined) counts, int dot)
+    private void DrawCounts(
+        Graphics g, Rectangle bounds, (int Through, int Outside, int Undetermined, int Intercepted) counts, int dot)
     {
-        (int Count, Color Color, string Label)[] parts =
-        [
+        // "Intercepted" only occurs in the Zscaler driver mode, so it takes room only when something is in it.
+        var parts = new List<(int Count, Color Color, string Label)>
+        {
             (counts.Through, RouteColor(TargetRoute.ThroughTunnel), RouteLabel(TargetRoute.ThroughTunnel)),
-            (counts.Outside, RouteColor(TargetRoute.OutsideTunnel), RouteLabel(TargetRoute.OutsideTunnel)),
-            (counts.Undetermined, RouteColor(TargetRoute.Undetermined), RouteLabel(TargetRoute.Undetermined)),
-        ];
+        };
+        if (counts.Intercepted > 0)
+        {
+            parts.Add((counts.Intercepted, RouteColor(TargetRoute.Intercepted), RouteLabel(TargetRoute.Intercepted)));
+        }
+
+        parts.Add((counts.Outside, RouteColor(TargetRoute.OutsideTunnel), RouteLabel(TargetRoute.OutsideTunnel)));
+        parts.Add((counts.Undetermined, RouteColor(TargetRoute.Undetermined), RouteLabel(TargetRoute.Undetermined)));
 
         // Laid out one after another (the labels differ in length), starting at the left edge.
         int left = bounds.Left;

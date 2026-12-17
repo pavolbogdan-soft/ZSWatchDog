@@ -14,6 +14,13 @@ public enum TargetRoute
     /// (filter driver or PAC proxy), DNS failed, or the connections are mixed.
     /// </summary>
     Undetermined,
+
+    /// <summary>
+    /// The Zscaler filter driver (Z-Tunnel 2.0) handed the connections to ZSATunnel, so Zscaler sees them on this
+    /// computer; whether ZSATunnel then sends them into the cloud tunnel or lets them out directly (bypass) cannot
+    /// be observed. Appended last so stored values of the other members keep their meaning.
+    /// </summary>
+    Intercepted,
 }
 
 /// <summary>Slovak labels for <see cref="TargetRoute"/> used in the UI and notifications.</summary>
@@ -23,6 +30,7 @@ public static class TargetRouteText
     {
         TargetRoute.ThroughTunnel => "cez tunel",
         TargetRoute.OutsideTunnel => "mimo tunela",
+        TargetRoute.Intercepted => "zachytené Zscalerom",
         _ => "neurčené",
     };
 }

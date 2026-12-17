@@ -6,7 +6,7 @@
 |---|---|---|
 | 🟢 | Zelená | Zscaler nebeží, nie je aktívny jeho adaptér ani proxy. |
 | 🟡 | Žltá | Tunel nebeží, ale beží `ZSATray` / `ZSAService` / `ZSAUpdater`, alebo je zapnuté `ProxyEnable = 1` či Zscaler PAC (`AutoConfigURL`). |
-| 🔴 | Červená | Beží `ZSATunnel` alebo je aktívny sieťový adaptér Zscaler – všetka prevádzka ide cez tunel. |
+| 🔴 | Červená | Beží `ZSATunnel` alebo je aktívny sieťový adaptér Zscaler – tunel je aktívny. Hovorí o Zscaleri ako celku; ktoré ciele idú cez tunel a ktoré výnimkou (bypass) priamo, ukazujú skupiny cieľov nižšie. |
 
 Ak stav nie je zelený a existuje aktívne TCP spojenie na niektorý sledovaný cieľ (doména, subdoména alebo IPv4/IPv6), aplikácia zobrazí upozornenie (s pauzou podľa nastavenia). Kliknutím na upozornenie alebo cez menu ikony je možné Zscaler ukončiť (Kill Switch, vyžaduje UAC).
 
@@ -18,13 +18,20 @@ Aplikácia pri každej kontrole pasívne (len čítaním tabuľky TCP spojení, 
 |---|---|
 | **Cez Zscaler tunel** | aktívne spojenia na cieľ idú cez virtuálny adaptér Zscaler (bez spojenia: smerovacia tabuľka vedie cez tento adaptér) |
 | **Mimo tunela** | spojenia idú cez iný adaptér, alebo Zscaler vôbec nebeží |
+| **Zachytené Zscalerom** | Zscaler ovládač (Z-Tunnel 2.0, bez virtuálneho adaptéra) odovzdal spojenia na cieľ agentovi `ZSATunnel`, takže ich Zscaler na počítači vidí; či ich pošle do firemného cloudu alebo výnimkou priamo, sa zistiť nedá (pozri nižšie) |
 | **Neurčené** | Zscaler beží bez virtuálneho adaptéra a nedá sa to overiť (pozri nižšie); zlyhal DNS preklad; alebo časť spojení ide cez tunel a časť mimo |
 
 ### Zscaler bez virtuálneho adaptéra
 
 Ak Zscaler beží (`ZSATunnel`), ale nemá virtuálny adaptér, adaptér o tuneli nič nehovorí. Aplikácia vtedy použije iné dôkazy (len čítaním tabuľky TCP/UDP soketov s ID procesov a nastavení proxy, bez administrátorských práv):
 
-**Režim ovládača (WFP, Z-Tunnel 2.0).** Ovládač Zscaleru presmeruje spojenie aplikácie na lokálny port `ZSATunnel` (napr. 9000); v tabuľke spojení to vidno ako dvojicu aplikácia → IP cieľa:443 a `ZSATunnel` port 9000 ↔ IP cieľa:lokálny port aplikácie. `ZSATunnel` potom otvorí vlastné spojenie na IP cieľa, a to **aj pri cieli, ktorý ide cez tunel** (overené na ip.zscaler.com) – zabalenie do tunela prebieha pod úrovňou soketov. Z tabuľky spojení sa preto nedá zistiť, či `ZSATunnel` cieľ tuneluje alebo púšťa výnimkou (bypass) priamo, a cieľ s aktívnym spojením je **neurčené** s poznámkou, koľko jeho spojení Zscaler zachytil. Overiť to dá len stránka ip.zscaler.com (pre seba samu) alebo správca Zscaleru.
+**Režim ovládača (WFP, Z-Tunnel 2.0).** Ovládač Zscaleru presmeruje spojenie aplikácie na lokálny port `ZSATunnel` (napr. 9000); v tabuľke spojení to vidno ako dvojicu aplikácia → IP cieľa:443 a `ZSATunnel` port 9000 ↔ IP cieľa:lokálny port aplikácie. `ZSATunnel` potom otvorí vlastné spojenie na IP cieľa, a to **aj pri cieli, ktorý ide cez tunel** (overené na ip.zscaler.com) – zabalenie do tunela prebieha pod úrovňou soketov. Z tabuľky spojení sa preto nedá zistiť, či `ZSATunnel` cieľ tuneluje alebo púšťa výnimkou (bypass) priamo, Isté je len to, že spojenie dostal Zscaler, preto:
+
+- cieľ, ktorého všetky aktívne spojenia ovládač presmeroval na `ZSATunnel` → **zachytené Zscalerom** (fialová),
+- cieľ bez aktívneho spojenia → **zachytené Zscalerom** s poznámkou *predpoklad*, ak ovládač práve presmerúva všetky spojenia ostatných aplikácií do internetu (vlastné procesy Zscaleru `ZSA*` a lokálna sieť sa nepočítajú); inak **neurčené** a poznámka uvedie, ktoré procesy presmerované neboli,
+- cieľ v lokálnej sieti bez spojenia, alebo cieľ, ktorého spojenia boli presmerované len sčasti → **neurčené**.
+
+Rozlíšiť tunel od výnimky sa nedá ani overením certifikátu: firma nemusí robiť SSL inšpekciu (overené – aj ip.zscaler.com, ktorý ide cez tunel, mal originálny certifikát). Spoľahlivo to vie len stránka ip.zscaler.com (pre seba samu) alebo správca Zscaleru.
 
 **Režim proxy / PAC.** Systémový proxy alebo PAC skript sa vyhodnotí cez WinHTTP (rovnako ako v prehliadači). Ak posiela cieľ na Zscaler proxy (lokálny port `ZSATunnel` alebo hostiteľ `*zscaler*`) a nič sa nepripája priamo na IP cieľa → **cez tunel**; ak `ZSATunnel` nebeží a PAC povie DIRECT → **mimo tunela**.
 
@@ -38,7 +45,7 @@ Upozornenie na aktívne spojenie sa zobrazuje len pre ciele s aktívnym spojení
 
 Okno **Nastavenia a zoznam domén** zobrazuje pod zoznamom domén tabuľku s aktuálnym stavom každého sledovaného cieľa, v poradí ako sú zapísané:
 
-- **cez tunel** (červená), **mimo tunela** (zelená), **neurčené** (oranžová) = posledný potvrdený stav (rovnaké pravidlo ako pri upozornení na zmenu trasy, 2 kontroly); ak posledná kontrola videla inú trasu, ktorá ešte nie je potvrdená, je to uvedené ako *(overuje sa: …)*,
+- **cez tunel** (červená), **zachytené Zscalerom** (fialová), **mimo tunela** (zelená), **neurčené** (oranžová) = posledný potvrdený stav (rovnaké pravidlo ako pri upozornení na zmenu trasy, 2 kontroly); ak posledná kontrola videla inú trasu, ktorá ešte nie je potvrdená, je to uvedené ako *(overuje sa: …)*,
 - **neznámy** (sivá) = cieľ ešte nebol skontrolovaný (hneď po štarte) alebo bol práve dopísaný a skontroluje sa až po *Uložiť*,
 - ďalej počet aktívnych spojení a čas poslednej zmeny trasy; tooltip riadku ukazuje dôvod zaradenia.
 
@@ -68,7 +75,7 @@ Každý záznam obsahuje čas, cieľ, trasu, počet spojení a stav Zscaleru. Uk
 
 - História je v `%AppData%\ZSWatchDog\history.jsonl` (jeden JSON záznam na riadok), nikam sa neposiela.
 - Uchováva sa podľa nastavenia *Uchovať históriu detekcií* (`HistoryRetentionDays`, predvolene 30 dní, max. 365, `0` = vypnuté); najviac 20 000 záznamov.
-- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
+- Okno **História detekcií** (menu ikony, tlačidlo *História...* alebo dvojklik na cieľ v Prehľade cieľov) zobrazuje záznamy od najnovších s filtrom podľa cieľa a typu udalosti a so stĺpcom *Dôvod* (prečo bol cieľ takto zaradený; staršie záznamy ho nemajú); riadky, kde cieľ išiel cez tunel, sú červené. Pod zoznamom je panel **Detail vybraného záznamu**: vľavo čas, cieľ, udalosť, trasa s vysvetlením, počet spojení a stav Zscaleru, vpravo dôvod zaradenia rozpísaný po bodoch (pri viacerých vybraných riadkoch sa zobrazí ten s fokusom; výšku panela mení deliaca čiara). Tlačidlami sa dá otvoriť priečinok so súborom alebo históriu vymazať.
 
 ### Export do CSV/JSON
 
@@ -84,8 +91,8 @@ Okná **Prehľad cieľov** a **História detekcií** majú tlačidlo *Exportova�
 Položka menu **Plávajúci widget** zapne malé okno, ktoré je vždy navrchu nad ostatnými oknami. Okno neberie fokus, nie je na paneli úloh a obnovuje sa pri každej kontrole.
 
 - 1. riadok: čo stav Zscaleru znamená, napr. *Zscaler sleduje prevádzku*, *Zscaler čiastočne zapnutý*, *Zscaler vypnutý, nič nesleduje* (farebná bodka ako ikona v tray).
-- 2. riadok: počty cieľov **sledované** (idú cez Zscaler tunel, Zscaler ich vidí, červená), **nesledované** (idú priamo mimo Zscaleru, zelená) a **neurčené** (nedá sa zistiť, oranžová).
-- ďalej všetky ciele zo zoznamu, vpravo ich stav a pri aktívnom spojení aj počet spojení (napr. *sledované · 3*). Najprv sú ciele so spojením, ostatné sú stlmené so stavom podľa DNS a smerovania. V oboch skupinách sú najprv sledované, potom neurčené, potom nesledované. Naraz je vidno 12 cieľov, ďalšie sa posúvajú **kolieskom myši**.
+- 2. riadok: počty cieľov **sledované** (idú cez Zscaler tunel, Zscaler ich vidí, červená), **nesledované** (idú priamo mimo Zscaleru, zelená) a **neurčené** (nedá sa zistiť, oranžová); v režime ovládača Zscaleru aj **zachytené** (Zscaler spojenie na počítači zachytil, či ide do firemného cloudu, nevedno, fialová), len ak také ciele sú.
+- ďalej všetky ciele zo zoznamu, vpravo ich stav a pri aktívnom spojení aj počet spojení (napr. *sledované · 3*). Najprv sú ciele so spojením, ostatné sú stlmené so stavom podľa DNS a smerovania. V oboch skupinách sú najprv sledované, potom zachytené, potom neurčené, potom nesledované. Naraz je vidno 12 cieľov, ďalšie sa posúvajú **kolieskom myši**.
 - **Prejdenie myšou** ukáže podrobnosti riadku: pri Zscaleri vysvetlenie stavu, čas kontroly, indikátory a adaptér, pri cieli trasu, spojenia, adaptér, IP adresy, poslednú zmenu trasy a **dôvod zaradenia**.
 - **Šípka vpravo hore** prepína medzi rozbaleným zoznamom a **kompaktným pásom** (hrubý len 24 px): v páse je bodka stavu Zscaleru a za ňou pre každý cieľ malý farebný krúžok s iniciálami (`youtube.com` → *Yo*, `chat.google.com` → *CG*, IP adresa → *IP*). Plný krúžok má aktívne spojenie, priesvitný nie. Prejdenie myšou a dvojklik fungujú rovnako ako v zozname; pri viac ako 20 cieľoch sa pás posúva kolieskom myši.
 - Pás pustený blízko **ľavého alebo pravého** okraja obrazovky (do 40 px) sa otočí **na výšku** a prilepí sa k okraju (šípka je potom dole); pri **hornom alebo dolnom** okraji sa otočí **na šírku**. V rohu rozhoduje bližší okraj, inde si pás nechá doterajšiu orientáciu.
@@ -96,7 +103,7 @@ Zapnutie, režim a poloha sa ukladajú do `config.json` (`ShowFloatingWidget`, `
 ## Kontextové menu
 
 - aktuálny stav (len na čítanie)
-- súhrn cieľov: cez tunel / mimo / neurčené (len na čítanie)
+- súhrn cieľov: cez tunel / zachytené (ak sú) / mimo / neurčené (len na čítanie)
 - **Prehľad cieľov (cez tunel / mimo)...**
 - **História detekcií...**
 - **Plávajúci widget** (zapnúť / vypnúť)

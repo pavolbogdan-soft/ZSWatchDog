@@ -4,7 +4,7 @@ using ZSWatchDog.Services;
 namespace ZSWatchDog.UI;
 
 /// <summary>
-/// Read-only overview of the watched targets, grouped into Through tunnel / Outside tunnel / Undetermined.
+/// Read-only overview of the watched targets, grouped into Through tunnel / Intercepted by Zscaler / Outside tunnel / Undetermined.
 /// Refreshed by the tray context after every check.
 /// </summary>
 internal sealed class TargetsOverviewForm : Form
@@ -13,6 +13,7 @@ internal sealed class TargetsOverviewForm : Form
     private readonly Label _headerLabel;
     private readonly ListView _listView;
     private readonly ListViewGroup _throughGroup = new("through", "Cez Zscaler tunel");
+    private readonly ListViewGroup _interceptedGroup = new("intercepted", "Zachytené Zscalerom");
     private readonly ListViewGroup _outsideGroup = new("outside", "Mimo tunela");
     private readonly ListViewGroup _undeterminedGroup = new("undetermined", "Neurčené");
     private ZscalerDetectionResult? _status;
@@ -65,7 +66,7 @@ internal sealed class TargetsOverviewForm : Form
         _listView.Columns.Add("IP adresy", 220);
         _listView.Columns.Add("Posledná zmena trasy", 210);
         _listView.Columns.Add("Poznámka", 300);
-        _listView.Groups.AddRange([_throughGroup, _outsideGroup, _undeterminedGroup]);
+        _listView.Groups.AddRange([_throughGroup, _interceptedGroup, _outsideGroup, _undeterminedGroup]);
         _listView.ItemActivate += (_, _) => historyRequested(_listView.FocusedItem?.Text);
 
         var buttons = new FlowLayoutPanel
@@ -146,6 +147,7 @@ internal sealed class TargetsOverviewForm : Form
             }
 
             _throughGroup.Header = $"Cez Zscaler tunel ({snapshot.Count(TargetRoute.ThroughTunnel)})";
+            _interceptedGroup.Header = $"Zachytené Zscalerom – cez tunel alebo výnimkou, nevedno ({snapshot.Count(TargetRoute.Intercepted)})";
             _outsideGroup.Header = $"Mimo tunela ({snapshot.Count(TargetRoute.OutsideTunnel)})";
             _undeterminedGroup.Header = $"Neurčené ({snapshot.Count(TargetRoute.Undetermined)})";
         }
@@ -182,6 +184,7 @@ internal sealed class TargetsOverviewForm : Form
     {
         TargetRoute.ThroughTunnel => _throughGroup,
         TargetRoute.OutsideTunnel => _outsideGroup,
+        TargetRoute.Intercepted => _interceptedGroup,
         _ => _undeterminedGroup,
     };
 }
