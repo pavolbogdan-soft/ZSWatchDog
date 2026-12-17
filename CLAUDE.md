@@ -5,6 +5,7 @@
 - Commit, push aj otvorenie alebo úprava pull requestu len po výslovnom súhlase vlastníka (Pavol) pre danú zmenu.
 - Platí to aj pre opravy padajúceho CI a pripomienky z review: navrhni opravu, počkaj na súhlas.
 - Nikdy nepushuj priamo do `main`; zmeny idú cez pull request.
+- Popis PR vychádza zo šablóny `.github/pull_request_template.md`. Každý dotknutý Task issue uveď na samostatnom riadku ako `Closes #N`; Feature (epic) zatvor cez `Closes #N` len ak PR dokončuje celý celok, inak `Refs #N`.
 
 ## Komunikácia
 - Odpovedaj po slovensky.
