@@ -19,4 +19,8 @@
 - Žiadne externé NuGet balíčky ani `.ico` súbory.
 - Mimo Windows sa builduje s `-p:EnableWindowsTargeting=true`.
 - Inštalačný balíček: `./installer/build.ps1` (viď README).
-- Každý PR musí zvýšiť `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj` oproti `main` (štandardne minor). Po merge CI vytvorí GitHub Release a ponechá len posledné dva.
+- Každý PR musí zvýšiť `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj` oproti `main` podľa [Semantic Versioning](https://semver.org/lang/cs/):
+  - **Patch** (X.Y.**Z**) je štandard: opravy a drobné zmeny. Check `version` navrhuje patch.
+  - **Minor** (X.**Y**.0) pri novej funkcii.
+  - **Major** (**X**.0.0) pri breaking change: zmena správania alebo ovládania, nekompatibilné uložené dáta či nastavenia, odstránená funkcia.
+- Po merge CI vytvorí GitHub Release a ponechá len posledné dva.

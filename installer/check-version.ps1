@@ -36,8 +36,11 @@ Write-Host "Base ($BaseRef): $baseVersion"
 Write-Host "This PR:        $headVersion"
 
 if ($headVersion -le $baseVersion) {
-    $suggested = '{0}.{1}.0' -f $baseVersion.Major, ($baseVersion.Minor + 1)
-    $msg = "Version must be higher than $baseVersion. Raise <Version> in $csprojPath (minor bump: $suggested)."
+    # Patch is the default bump; a new feature raises minor, a breaking change major.
+    $patch = '{0}.{1}.{2}' -f $baseVersion.Major, $baseVersion.Minor, ($baseVersion.Build + 1)
+    $minor = '{0}.{1}.0' -f $baseVersion.Major, ($baseVersion.Minor + 1)
+    $major = '{0}.0.0' -f ($baseVersion.Major + 1)
+    $msg = "Version must be higher than $baseVersion. Raise <Version> in $csprojPath (patch: $patch; new feature = minor: $minor; breaking change = major: $major)."
     if ($env:GITHUB_ACTIONS) { Write-Host "::error file=$csprojPath::$msg" }
     throw $msg
 }

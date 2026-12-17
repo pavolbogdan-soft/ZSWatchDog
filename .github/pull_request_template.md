@@ -23,6 +23,6 @@ Ak issue nemá zatvoriť, napíš ho ručne ako „Refs #N“.
 
 ## Kontrolný zoznam
 
-- [ ] `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj` je vyššia ako na `main` (štandardne minor), inak padne check `version`
+- [ ] `<Version>` v `src/ZSWatchDog/ZSWatchDog.csproj` je vyššia ako na `main` (štandardne patch, nová funkcia = minor, breaking change = major), inak padne check `version`
 - [ ] Workflow „PR issues“ doplnil správne Tasky (`Closes #N`); epic, ak je hotový celý, je zatvorený ručne
 - [ ] Žiadne heslá, tokeny ani pracovné údaje v kóde, commitoch ani v popise PR
