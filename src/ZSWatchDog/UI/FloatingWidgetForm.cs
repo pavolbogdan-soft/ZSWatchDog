@@ -51,8 +51,8 @@ internal sealed class FloatingWidgetForm : Form
     private int _compactOffset;             // first badge shown in compact mode
     private List<(Rectangle Bounds, int Row)> _compactHits = [];
     private bool _suppressSnap;
-    private List<WidgetRow> _rows =
-        [new("Zisťujem stav…", Theme.Current.StatusUnknown, new InfoCard("Zisťujem stav Zscaleru…", Theme.Current.StatusUnknown, Summary: "Prvá kontrola ešte neskončila."), null, Dim: true)];
+    private List<WidgetRow> _rows = InitialRows();
+    private (ZscalerDetectionResult? Status, TargetsSnapshot Snapshot, IReadOnlyDictionary<string, TargetRouteChange> Changes)? _last;
     private int _hoverIndex = -1;           // index into _rows
     private int _scrollOffset;              // first scrollable row shown
     private Point _dragStartCursor;
@@ -121,6 +121,7 @@ internal sealed class FloatingWidgetForm : Form
         _badgeHoverFont = new Font(Font.FontFamily, 8F, FontStyle.Bold);
         // Owned by the widget: Windows keeps an owned window above its owner, so the bubble is never covered.
         _infoPopup = new InfoPopupForm { Owner = this };
+        Theme.Changed += OnThemeChanged;
 
         RecalculateSize();
     }
@@ -165,6 +166,7 @@ internal sealed class FloatingWidgetForm : Form
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(lastChanges);
 
+        _last = (status, snapshot, lastChanges);
         _rows = BuildRows(status, snapshot, lastChanges);
         _scrollOffset = Math.Clamp(_scrollOffset, 0, MaxScrollOffset);
         _compactOffset = Math.Clamp(_compactOffset, 0, MaxCompactOffset);
@@ -176,6 +178,33 @@ internal sealed class FloatingWidgetForm : Form
         if (_hoverIndex >= 0 && !_dragging)
         {
             RefreshHover();
+        }
+    }
+
+    /// <summary>The only row before the first check finished.</summary>
+    private static List<WidgetRow> InitialRows() =>
+        [new("Zisťujem stav…", Theme.Current.StatusUnknown, new InfoCard("Zisťujem stav Zscaleru…", Theme.Current.StatusUnknown, Summary: "Prvá kontrola ešte neskončila."), null, Dim: true)];
+
+    /// <summary>The rows hold palette colours: rebuild them (and recolour the bubble) when the theme changes.</summary>
+    private void OnThemeChanged(object? sender, EventArgs e)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        BackColor = Background;
+        ForeColor = Foreground;
+        HideTooltip();
+        _infoPopup.ApplyTheme();
+        if (_last is { } last)
+        {
+            UpdateSnapshot(last.Status, last.Snapshot, last.Changes);
+        }
+        else
+        {
+            _rows = InitialRows();
+            Invalidate();
         }
     }
 
@@ -1128,6 +1157,7 @@ internal sealed class FloatingWidgetForm : Form
     {
         if (disposing)
         {
+            Theme.Changed -= OnThemeChanged;
             components.Dispose();
             _infoPopup.Dispose();
             _boldFont.Dispose();

@@ -73,6 +73,13 @@ internal sealed class InfoPopupForm : Form
 
     protected override bool ShowWithoutActivation => true;
 
+    /// <summary>Takes the colours of the current theme (the card itself is redrawn from <see cref="Theme.Current"/>).</summary>
+    public void ApplyTheme()
+    {
+        BackColor = Theme.Current.Surface;
+        Invalidate();
+    }
+
     protected override CreateParams CreateParams
     {
         get

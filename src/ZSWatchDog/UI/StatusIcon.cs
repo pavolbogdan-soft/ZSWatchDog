@@ -22,7 +22,8 @@ internal sealed class StatusIcon : IDisposable
 
     public static StatusIcon Create(ZscalerStatus status)
     {
-        Color fill = Theme.Current.StatusColor(status is ZscalerStatus.Red or ZscalerStatus.Yellow ? status : ZscalerStatus.Green);
+        // The tray sits on the Windows taskbar, not in an app window: keep the same colours in every app theme.
+        Color fill = ThemePalette.Dark.StatusColor(status is ZscalerStatus.Red or ZscalerStatus.Yellow ? status : ZscalerStatus.Green);
 
         using var bitmap = new Bitmap(Size, Size);
         using (Graphics g = Graphics.FromImage(bitmap))

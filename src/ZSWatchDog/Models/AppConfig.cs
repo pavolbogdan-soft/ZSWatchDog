@@ -71,6 +71,9 @@ public sealed class AppConfig
     /// </summary>
     public List<string> WatchedTargets { get; set; } = [];
 
+    /// <summary>Colour theme of the windows: follow Windows (default), dark or light.</summary>
+    public AppTheme Theme { get; set; } = AppTheme.System;
+
     /// <summary>Show the small always-on-top status widget (toggled from the tray menu).</summary>
     public bool ShowFloatingWidget { get; set; }
 
@@ -108,6 +111,11 @@ public sealed class AppConfig
         CheckIntervalSeconds = Math.Clamp(CheckIntervalSeconds, MinCheckIntervalSeconds, MaxCheckIntervalSeconds);
         NotificationCooldownMinutes = Math.Clamp(NotificationCooldownMinutes, MinCooldownMinutes, MaxCooldownMinutes);
         HistoryRetentionDays = Math.Clamp(HistoryRetentionDays, MinHistoryRetentionDays, MaxHistoryRetentionDays);
+        if (!Enum.IsDefined(Theme))
+        {
+            Theme = AppTheme.System;
+        }
+
         WatchedTargets = (WatchedTargets ?? [])
             .Where(t => !string.IsNullOrWhiteSpace(t))
             .Select(t => t.Trim())
@@ -132,6 +140,7 @@ public sealed class AppConfig
         HistoryRetentionDays = HistoryRetentionDays,
         IncludeDefaultTargets = IncludeDefaultTargets,
         WatchedTargets = [.. WatchedTargets],
+        Theme = Theme,
         ShowFloatingWidget = ShowFloatingWidget,
         FloatingWidgetCompact = FloatingWidgetCompact,
         FloatingWidgetVertical = FloatingWidgetVertical,

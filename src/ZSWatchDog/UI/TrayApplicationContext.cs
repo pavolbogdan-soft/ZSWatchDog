@@ -55,6 +55,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     public TrayApplicationContext()
     {
         _config = _configService.Load();
+        Theme.SetMode(_config.Theme);
         _history = new DetectionHistoryService(_configService.ConfigDirectory, _config.HistoryRetentionDays);
 
         _statusItem = new ToolStripMenuItem("Zisťujem stav…") { Enabled = false };
@@ -577,6 +578,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
 
             _config = newConfig;
+            Theme.SetMode(newConfig.Theme);
             _history.SetRetentionDays(newConfig.HistoryRetentionDays);
             _timer.Interval = IntervalMilliseconds(newConfig);
 
@@ -627,6 +629,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (disposing && !_disposed)
         {
             _disposed = true;
+            Theme.StopWatchingSystem();
             _timer.Stop();
             _timer.Dispose();
             _notifyIcon.Visible = false;

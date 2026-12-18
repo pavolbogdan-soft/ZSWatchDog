@@ -93,7 +93,6 @@ internal sealed class DetectionHistoryForm : Form
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            ForeColor = Theme.Current.Warning,
             Padding = new Padding(0, 0, 0, Theme.Gap),
             Text = "História je vypnutá (Nastavenia → Uchovať históriu detekcií = 0 dní). Nové udalosti sa nezaznamenávajú.",
         };
@@ -179,7 +178,13 @@ internal sealed class DetectionHistoryForm : Form
         Controls.Add(bottom);
         Controls.Add(_disabledLabel);
         Controls.Add(filters);
+        Theme.MarkWarning(_disabledLabel);
         Theme.Apply(this);
+        Theme.Follow(this, () =>
+        {
+            RefreshList();
+            ShowDetails();
+        });
 
         RefreshTargets(target);
         _targetCombo.SelectedIndexChanged += (_, _) => RefreshList();
