@@ -5,7 +5,7 @@ namespace ZSWatchDog.UI;
 
 /// <summary>
 /// Settings dialog: watched domains/IPs with their current route (through tunnel / outside / unknown),
-/// check interval, notifications and autostart.
+/// check interval, notifications, autostart and the colour theme (previewed live, reverted on Zrušiť).
 /// </summary>
 internal sealed class SettingsForm : Form
 {
@@ -30,7 +30,16 @@ internal sealed class SettingsForm : Form
     private readonly NumericUpDown _cooldownUpDown;
     private readonly NumericUpDown _historyUpDown;
     private readonly CheckBox _startupCheckBox;
+    private readonly ThemedComboBox _themeCombo;
     private readonly AppConfig _original;
+
+    /// <summary>Items of the theme drop-down, in this order.</summary>
+    private static readonly (AppTheme Theme, string Text)[] ThemeChoices =
+    [
+        (AppTheme.System, "Podľa systému Windows"),
+        (AppTheme.Dark, "Tmavá"),
+        (AppTheme.Light, "Svetlá"),
+    ];
 
     /// <param name="config">Current configuration.</param>
     /// <param name="startWithWindows">Whether autostart is currently enabled.</param>
@@ -54,15 +63,15 @@ internal sealed class SettingsForm : Form
         ShowInTaskbar = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
-        ClientSize = new Size(640, 780);
-        MinimumSize = new Size(500, 640);
+        ClientSize = new Size(640, 840);
+        MinimumSize = new Size(500, 700);
         Padding = new Padding(Theme.Padding);
 
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 16,
+            RowCount = 18,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -81,6 +90,8 @@ internal sealed class SettingsForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // section: history and startup
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // history retention
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // startup
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // section: appearance
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // theme
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // buttons
 
         AddSpanning(layout, Theme.CreateSectionLabel("Sledované ciele", new Padding(3, 0, 3, Theme.SmallGap + 1)), 0);
@@ -203,6 +214,21 @@ internal sealed class SettingsForm : Form
         };
         AddSpanning(layout, _startupCheckBox, 14);
 
+        AddSpanning(layout, Theme.CreateSectionLabel("Vzhľad"), 15);
+        layout.Controls.Add(CreateRowLabel("Téma:"), 0, 16);
+        _themeCombo = new ThemedComboBox
+        {
+            Width = 200,
+            Anchor = AnchorStyles.Left,
+        };
+        _themeCombo.Items.AddRange(ThemeChoices.Select(c => (object)c.Text).ToArray());
+        _themeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ThemeChoices, c => c.Theme == config.Theme));
+        // Preview: the whole app (this dialog, open windows, widget) switches at once; Zrušiť goes back.
+        _themeCombo.SelectedIndexChanged += (_, _) => Theme.SetMode(SelectedTheme);
+        Theme.StyleToolTip(new ToolTip(components)).SetToolTip(_themeCombo,
+            "Podľa systému: sleduje nastavenie Windows „Režim aplikácií“ (svetlý / tmavý) aj jeho zmenu za behu.");
+        layout.Controls.Add(_themeCombo, 1, 16);
+
         var okButton = new Button { Text = "Uložiť", DialogResult = DialogResult.OK, AutoSize = true };
         var cancelButton = new Button { Text = "Zrušiť", DialogResult = DialogResult.Cancel, AutoSize = true };
         var buttons = new FlowLayoutPanel
@@ -214,7 +240,7 @@ internal sealed class SettingsForm : Form
         };
         buttons.Controls.Add(cancelButton);
         buttons.Controls.Add(okButton);
-        AddSpanning(layout, buttons, 15);
+        AddSpanning(layout, buttons, 17);
 
         _notificationsCheckBox.CheckedChanged += (_, _) => UpdateNotificationControls();
         UpdateNotificationControls();
@@ -223,8 +249,19 @@ internal sealed class SettingsForm : Form
         CancelButton = cancelButton;
         Controls.Add(layout);
         Theme.Apply(this);
+        Theme.Follow(this, RefreshTargetStates);
+        FormClosed += (_, _) =>
+        {
+            if (DialogResult != DialogResult.OK)
+            {
+                Theme.SetMode(_original.Theme);   // undo the preview
+            }
+        };
         RefreshTargetStates();
     }
+
+    private AppTheme SelectedTheme =>
+        _themeCombo.SelectedIndex is >= 0 and var i && i < ThemeChoices.Length ? ThemeChoices[i].Theme : AppTheme.System;
 
     /// <summary>
     /// Shows the latest check in the state list. Called by the tray context after every check
@@ -249,6 +286,7 @@ internal sealed class SettingsForm : Form
             result.NotificationCooldownMinutes = (int)_cooldownUpDown.Value;
             result.HistoryRetentionDays = (int)_historyUpDown.Value;
             result.IncludeDefaultTargets = _defaultsCheckBox.Checked;
+            result.Theme = SelectedTheme;
             result.WatchedTargets = _targetsTextBox.Lines
                 .Select(line => line.Trim())
                 .Where(line => line.Length > 0)

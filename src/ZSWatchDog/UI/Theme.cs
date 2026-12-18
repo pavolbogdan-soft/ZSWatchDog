@@ -1,11 +1,12 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using ZSWatchDog.Models;
 
 namespace ZSWatchDog.UI;
 
 /// <summary>
-/// Colours of one theme. Every window takes its colours from <see cref="Theme.Current"/>, so a Light palette
-/// (and "follow system") can be added later without touching the windows.
+/// Colours of one theme. Every window takes its colours from <see cref="Theme.Current"/>; when the palette changes
+/// (<see cref="Theme.Changed"/>), open windows restyle themselves.
 /// </summary>
 internal sealed record ThemePalette(
     string Name,
@@ -60,6 +61,36 @@ internal sealed record ThemePalette(
         StatusGreen: Color.LimeGreen,
         StatusUnknown: Color.Gray);
 
+    /// <summary>
+    /// Light theme in the style of Windows 11 light mode. The state colours are darker than in the dark theme,
+    /// so they stay readable as text on a white background.
+    /// </summary>
+    public static ThemePalette Light { get; } = new(
+        Name: "Light",
+        IsDark: false,
+        Background: Color.FromArgb(243, 243, 246),
+        Surface: Color.White,
+        SurfaceAlt: Color.FromArgb(247, 247, 250),
+        Hover: Color.FromArgb(230, 230, 236),
+        Selection: Color.FromArgb(204, 225, 255),
+        Border: Color.FromArgb(200, 200, 210),
+        Separator: Color.FromArgb(226, 226, 232),
+        Foreground: Color.FromArgb(28, 28, 32),
+        DimForeground: Color.FromArgb(96, 96, 106),
+        DisabledForeground: Color.FromArgb(150, 150, 158),
+        Accent: Color.FromArgb(0, 103, 192),
+        AccentForeground: Color.White,
+        Button: Color.FromArgb(251, 251, 253),
+        Warning: Color.FromArgb(176, 96, 0),
+        RouteThrough: Color.FromArgb(200, 30, 50),
+        RouteIntercepted: Color.FromArgb(140, 60, 180),
+        RouteOutside: Color.FromArgb(24, 135, 56),
+        RouteUndetermined: Color.FromArgb(206, 104, 0),
+        StatusRed: Color.FromArgb(200, 30, 50),
+        StatusYellow: Color.FromArgb(196, 146, 0),
+        StatusGreen: Color.FromArgb(24, 135, 56),
+        StatusUnknown: Color.FromArgb(128, 128, 136));
+
     /// <summary>Colour of a target's route: red = Zscaler sees the traffic, green = it bypasses Zscaler.</summary>
     public Color RouteColor(TargetRoute route) => route switch
     {
@@ -106,8 +137,132 @@ internal static class Theme
     public const int Stripe = 4;
     public const int RowHeight = 24;
 
-    /// <summary>Current palette. Only the dark one exists so far; theme switching comes in a later task.</summary>
-    public static ThemePalette Current { get; } = ThemePalette.Dark;
+    private const string PersonalizeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+    private static SynchronizationContext? _uiContext;
+    private static bool _watchingSystem;
+
+    /// <summary>Theme chosen by the user (<see cref="AppConfig.Theme"/>).</summary>
+    public static AppTheme Mode { get; private set; } = AppTheme.Dark;
+
+    /// <summary>Current palette, resolved from <see cref="Mode"/> (and the Windows setting for <see cref="AppTheme.System"/>).</summary>
+    public static ThemePalette Current { get; private set; } = ThemePalette.Dark;
+
+    /// <summary>
+    /// Raised on the UI thread after <see cref="Current"/> changed: the user picked another theme, or Windows switched
+    /// between light and dark while <see cref="Mode"/> is <see cref="AppTheme.System"/>.
+    /// </summary>
+    public static event EventHandler? Changed;
+
+    /// <summary>Sets the theme; must be called on the UI thread (the first call also starts watching the Windows setting).</summary>
+    public static void SetMode(AppTheme mode)
+    {
+        StartWatchingSystem();
+        Mode = mode;
+        Refresh();
+    }
+
+    /// <summary>Stops watching the Windows setting (static SystemEvents handlers must be removed on exit).</summary>
+    public static void StopWatchingSystem()
+    {
+        if (_watchingSystem)
+        {
+            _watchingSystem = false;
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        }
+    }
+
+    /// <summary>The palette a theme stands for at this moment.</summary>
+    public static ThemePalette Resolve(AppTheme mode) => mode switch
+    {
+        AppTheme.Dark => ThemePalette.Dark,
+        AppTheme.Light => ThemePalette.Light,
+        _ => SystemUsesDarkMode() ? ThemePalette.Dark : ThemePalette.Light,
+    };
+
+    /// <summary>
+    /// Whether Windows is set to dark app mode (Settings → Personalization → Colors → "Choose your app mode").
+    /// Missing value (older Windows) means light.
+    /// </summary>
+    public static bool SystemUsesDarkMode()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(PersonalizeKey);
+            return key?.GetValue("AppsUseLightTheme") is int value && value == 0;
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="form"/> in the current theme: on <see cref="Changed"/> it is styled again by
+    /// <see cref="Apply"/> and <paramref name="refresh"/> rebuilds content that holds palette colours
+    /// (list rows with accents, cards). The subscription ends when the form is disposed.
+    /// </summary>
+    public static void Follow(Form form, Action? refresh = null)
+    {
+        ArgumentNullException.ThrowIfNull(form);
+        EventHandler handler = (_, _) =>
+        {
+            if (form.IsDisposed)
+            {
+                return;
+            }
+
+            form.SuspendLayout();
+            try
+            {
+                Apply(form);
+                refresh?.Invoke();
+            }
+            finally
+            {
+                form.ResumeLayout();
+            }
+
+            form.Invalidate(true);
+        };
+        Changed += handler;
+        form.Disposed += (_, _) => Changed -= handler;
+    }
+
+    private static void StartWatchingSystem()
+    {
+        if (_watchingSystem)
+        {
+            return;
+        }
+
+        // SystemEvents raise their events on their own thread; the windows must be touched on the UI thread.
+        _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        _watchingSystem = true;
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+    }
+
+    private static void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+    {
+        // Switching the app mode in Windows arrives as category General ("ImmersiveColorSet").
+        if (Mode == AppTheme.System && e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color
+                or UserPreferenceCategory.VisualStyle)
+        {
+            _uiContext?.Post(_ => Refresh(), null);
+        }
+    }
+
+    private static void Refresh()
+    {
+        ThemePalette palette = Resolve(Mode);
+        if (ReferenceEquals(palette, Current))
+        {
+            return;
+        }
+
+        Current = palette;
+        Changed?.Invoke(null, EventArgs.Empty);
+    }
 
     // Shared for the life of the app: never dispose these.
     public static Font TitleFont { get; } = new("Segoe UI Semibold", 10.5F);
@@ -116,7 +271,10 @@ internal static class Theme
     public static Font SectionFont { get; } = new("Segoe UI Semibold", 7.5F);
     public static Font MonoFont { get; } = new("Consolas", 9.5F);
 
-    /// <summary>Styles a form and every control in it; call at the end of the form's constructor.</summary>
+    /// <summary>
+    /// Styles a form and every control in it; call at the end of the form's constructor. It can be called again
+    /// after the palette changed (see <see cref="Follow"/>).
+    /// </summary>
     public static void Apply(Form form)
     {
         ArgumentNullException.ThrowIfNull(form);
@@ -128,7 +286,8 @@ internal static class Theme
         {
             UseDarkTitleBar(form.Handle, p.IsDark);
         }
-        else
+
+        if (Hook(form, "titlebar"))
         {
             form.HandleCreated += (_, _) => UseDarkTitleBar(form.Handle, Current.IsDark);
         }
@@ -184,15 +343,17 @@ internal static class Theme
                 combo.ApplyTheme();
                 break;
             case InfoCardView card:
+                card.BackColor = p.Background;
                 card.Invalidate();
                 break;
             case Label label:
-                // Section and hint labels keep their dim colour, warnings their warning colour.
-                if (label.Tag as string != SectionTag && label.ForeColor != p.Warning)
+                // Section and hint labels are dim, warnings in the warning colour.
+                label.ForeColor = (label.Tag as string) switch
                 {
-                    label.ForeColor = p.Foreground;
-                }
-
+                    SectionTag => p.DimForeground,
+                    WarningTag => p.Warning,
+                    _ => p.Foreground,
+                };
                 label.BackColor = Color.Transparent;
                 break;
             case SplitContainer split:
@@ -201,10 +362,7 @@ internal static class Theme
                 split.Panel2.BackColor = p.Background;
                 break;
             case Panel or TableLayoutPanel or FlowLayoutPanel:
-                if (control.Tag as string != FrameTag)
-                {
-                    control.BackColor = p.Background;
-                }
+                control.BackColor = control.Tag as string == FrameTag ? p.Border : p.Background;
 
                 control.ForeColor = p.Foreground;
                 break;
@@ -212,8 +370,23 @@ internal static class Theme
     }
 
     private const string SectionTag = "theme:section";
+    private const string WarningTag = "theme:warning";
     private const string FrameTag = "theme:frame";
     private const string HookedTag = "theme:hooked";
+
+    /// <summary>Controls that already have a handler of the given kind (handlers must not pile up on restyling).</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, HashSet<string>> Hooks = new();
+
+    /// <summary>True the first time <paramref name="kind"/> is hooked on <paramref name="control"/>.</summary>
+    private static bool Hook(Control control, string kind) => Hooks.GetOrCreateValue(control).Add(kind);
+
+    /// <summary>Text in the warning colour (history switched off, ...); keeps that colour when the theme changes.</summary>
+    public static void MarkWarning(Label label)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        label.Tag = WarningTag;
+        label.ForeColor = Current.Warning;
+    }
 
     /// <summary>Small UPPERCASE heading of a block, like "DÔVOD ZARADENIA" in the info bubble.</summary>
     public static Label CreateSectionLabel(string text, Padding? margin = null) => new()
@@ -346,7 +519,7 @@ internal static class Theme
         g.SmoothingMode = mode;
     }
 
-    /// <summary>Dark (owner-drawn) tooltips.</summary>
+    /// <summary>Owner-drawn tooltips in the theme's colours.</summary>
     public static ToolTip StyleToolTip(ToolTip toolTip)
     {
         ArgumentNullException.ThrowIfNull(toolTip);
@@ -367,17 +540,32 @@ internal static class Theme
         return toolTip;
     }
 
-    /// <summary>Dark context menu (tray menu, widget menu).</summary>
+    /// <summary>Context menu in the theme (tray menu, widget menu); it follows later theme changes by itself.</summary>
     public static void StyleMenu(ToolStrip menu)
     {
         ArgumentNullException.ThrowIfNull(menu);
-        menu.Renderer = new ThemedMenuRenderer();
-        menu.BackColor = Current.Surface;
-        menu.ForeColor = Current.Foreground;
-        menu.Font = TextFont;
+        void Set()
+        {
+            menu.Renderer = new ThemedMenuRenderer();
+            menu.BackColor = Current.Surface;
+            menu.ForeColor = Current.Foreground;
+            menu.Font = TextFont;
+            menu.Invalidate();
+        }
+
+        Set();
+        if (Hook(menu, "menu"))
+        {
+            EventHandler handler = (_, _) => Set();
+            Changed += handler;
+            menu.Disposed += (_, _) => Changed -= handler;
+        }
     }
 
-    /// <summary>Asks Windows to draw the scroll bars of a list or text box dark (Windows 10 1809 and newer).</summary>
+    /// <summary>
+    /// Asks Windows to draw the scroll bars of a list or text box in the theme (dark ones on Windows 10 1809 and newer).
+    /// Can be called again after the palette changed.
+    /// </summary>
     public static void UseDarkScrollBars(Control control)
     {
         ArgumentNullException.ThrowIfNull(control);
@@ -387,7 +575,10 @@ internal static class Theme
             Set();
         }
 
-        control.HandleCreated += (_, _) => Set();
+        if (Hook(control, "scrollbars"))
+        {
+            control.HandleCreated += (_, _) => Set();
+        }
     }
 
     private static int TrySetWindowTheme(IntPtr handle, string theme)
@@ -402,7 +593,10 @@ internal static class Theme
         }
     }
 
-    /// <summary>Dark title bar (DWMWA_USE_IMMERSIVE_DARK_MODE; attribute 20 on Windows 11 / 10 20H1+, 19 before).</summary>
+    /// <summary>
+    /// Dark or light title bar (DWMWA_USE_IMMERSIVE_DARK_MODE; attribute 20 on Windows 11 / 10 20H1+, 19 before).
+    /// The frame is redrawn at once, so a theme change shows also on a window that is already open.
+    /// </summary>
     public static void UseDarkTitleBar(IntPtr handle, bool dark)
     {
         try
@@ -412,6 +606,9 @@ internal static class Theme
             {
                 _ = DwmSetWindowAttribute(handle, 19, ref value, sizeof(int));
             }
+
+            _ = SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -443,6 +640,16 @@ internal static class Theme
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     /// <summary>Menu colours from the palette.</summary>
     private sealed class ThemedMenuRenderer : ToolStripProfessionalRenderer

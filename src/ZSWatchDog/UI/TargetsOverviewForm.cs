@@ -97,6 +97,7 @@ internal sealed class TargetsOverviewForm : Form
         Controls.Add(headerGap);
         Controls.Add(_headerCard);
         Theme.Apply(this);
+        Theme.Follow(this, () => UpdateSnapshot(_status, _snapshot, _lastChanges));
         Load += (_, _) => FitHeader();
     }
 
